@@ -138,6 +138,18 @@ def test_live_money_runtime_normalizer_wiring_passes_secret_only_over_stdin():
         bin_dir.mkdir()
         argv_log = temp / "argv.log"
         stdin_capture = temp / "stdin.txt"
+        env_invocations = temp / "env-invocations.log"
+        fake_env = bin_dir / "env"
+        fake_env.write_text(
+            "#!/bin/sh\\n"
+            'printf "%s\\n" "$*" >> "$ATLAS_TEST_ENV_ARGV_LOG"\\n'
+            'if [ "${DATABASE_URL+x}" = "x" ]; then printf "DATABASE_URL leaked to env launcher\\n" >> "$ATLAS_TEST_ARGV_LOG"; fi\\n'
+            'if [ "$1" != "-u" ] || [ "$2" != "DATABASE_URL" ]; then exit 3; fi\\n'
+            "shift 2\\n"
+            'exec "$@"\\n',
+            encoding="utf-8",
+        )
+        fake_env.chmod(0o755)
         fake_python = bin_dir / "python"
         fake_python.write_text(
             "#!/bin/sh\n"
@@ -160,6 +172,7 @@ def test_live_money_runtime_normalizer_wiring_passes_secret_only_over_stdin():
                 "PATH": str(bin_dir) + os.pathsep + env.get("PATH", ""),
                 "DATABASE_URL": secret_url,
                 "ATLAS_TEST_ARGV_LOG": str(argv_log),
+                "ATLAS_TEST_ENV_ARGV_LOG": str(env_invocations),
                 "ATLAS_TEST_STDIN": str(stdin_capture),
                 "ATLAS_TEST_NORMALIZED_URL": normalized_url,
             }
@@ -177,8 +190,11 @@ def test_live_money_runtime_normalizer_wiring_passes_secret_only_over_stdin():
 
         assert result.returncode == 0, result.stdout + "\\n" + result.stderr
         invocations = argv_log.read_text(encoding="utf-8").splitlines()
+        env_calls = env_invocations.read_text(encoding="utf-8").splitlines()
+        assert env_calls[0] == "-u DATABASE_URL python scripts/normalize_asyncpg_database_url.py"
         assert invocations[0] == "scripts/normalize_asyncpg_database_url.py"
-        assert not any("top-secret" in invocation for invocation in invocations)
+        assert not any("top-secret" in invocation for invocation in invocations + env_calls)
+        assert "DATABASE_URL leaked to env launcher" not in argv_log.read_text(encoding="utf-8")
         assert "DATABASE_URL leaked to normalizer" not in argv_log.read_text(encoding="utf-8")
         assert stdin_capture.read_text(encoding="utf-8") == secret_url
 
