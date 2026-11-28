@@ -677,11 +677,10 @@ def test_verified_legacy_completed_trade_without_aggregate_marker_enters_risk_wi
         trade_id=77,
         lifecycle_status="CLOSED",
         created_at=None,
-        net_return_bps=None,
+        net_return_bps=-200.0,
         net_pnl=Decimal("-5"),
-        closing_notional=Decimal("250"),
-        fee_basis_complete=True,
-        metadata_json="{}",
+        fee=Decimal("0.1"),
+        metadata_json=json.dumps({"closing_notional": "250"}),
     )
 
     class Scalars:
@@ -704,22 +703,38 @@ def test_incomplete_aggregate_has_no_numeric_return_sample():
     first = SimpleNamespace(
         id=1, sequence=1, lifecycle_status="OPEN",
         realized_pnl=Decimal("1"), net_pnl=Decimal("0.8"), fee=Decimal("0.2"),
-        closing_notional=Decimal("100"), metadata_json=json.dumps({"closing_notional": "100"}),
+        net_return_bps=0.0, metadata_json=json.dumps({"closing_notional": "0"}),
     )
     final = SimpleNamespace(
         id=2, sequence=2, lifecycle_status="OPEN",
         realized_pnl=Decimal("1"), net_pnl=Decimal("0.8"), fee=Decimal("0.2"),
-        closing_notional=Decimal("0"), metadata_json=json.dumps({"closing_notional": "0"}),
+        net_return_bps=0.0, metadata_json=json.dumps({"closing_notional": "0"}),
     )
 
     aggregate = execution._aggregate_completed_strategy_outcomes([first, final])
 
     assert aggregate is final
-    assert final.net_return_bps is None
-    assert final.return_bps is None
+    assert final.net_return_bps == 0.0
+    assert final.return_bps == 0.0
     metadata = json.loads(final.metadata_json)
     assert metadata["aggregate_notional_complete"] is False
+    assert metadata["aggregate_fee_basis_complete"] is True
+    assert metadata["aggregate_closing_notional"] == "0"
     assert metadata["aggregate_net_return_bps"] is None
+
+    class Scalars:
+        def all(self):
+            return [final]
+
+    class Result:
+        def scalars(self):
+            return Scalars()
+
+    class Database:
+        async def execute(self, _statement):
+            return Result()
+
+    assert asyncio.run(execution._recent_completed_trade_returns(Database(), None, 5)) == []
 
 
 def test_withdrawal_dashboard_renders_customer_email_status():
@@ -885,66 +900,6 @@ def test_identity_review_summary_keeps_profile_quarantined_and_email_transient(m
     assert profile.status == "PENDING_IDENTITY_REVIEW"
     assert profile.email == ""
     assert profile.auth_identity_email == "confirmed@example.test"
-
-
-def test_verified_legacy_outcome_uses_existing_metadata_not_new_orm_columns():
-    legacy = SimpleNamespace(
-        id=7,
-        trade_id=77,
-        lifecycle_status="CLOSED",
-        created_at=None,
-        net_return_bps=-200.0,
-        net_pnl=Decimal("-5"),
-        fee=Decimal("0.1"),
-        metadata_json=json.dumps({"closing_notional": "250"}),
-    )
-
-    class Scalars:
-        def all(self):
-            return [legacy]
-
-    class Result:
-        def scalars(self):
-            return Scalars()
-
-    class Database:
-        async def execute(self, _statement):
-            return Result()
-
-    returns = asyncio.run(execution._recent_completed_trade_returns(Database(), None, 5))
-    assert returns == [-200.0]
-
-
-def test_incomplete_aggregate_zero_sentinel_is_never_a_risk_sample():
-    first = SimpleNamespace(
-        id=1, sequence=1, lifecycle_status="OPEN",
-        realized_pnl=Decimal("1"), net_pnl=Decimal("0.8"), fee=Decimal("0.2"),
-        net_return_bps=0.0, metadata_json=json.dumps({"closing_notional": "0"}),
-    )
-    final = SimpleNamespace(
-        id=2, sequence=2, lifecycle_status="OPEN",
-        realized_pnl=Decimal("1"), net_pnl=Decimal("0.8"), fee=Decimal("0.2"),
-        net_return_bps=0.0, metadata_json=json.dumps({"closing_notional": "0"}),
-    )
-    execution._aggregate_completed_strategy_outcomes([first, final])
-
-    assert final.net_return_bps == 0.0
-    metadata = json.loads(final.metadata_json)
-    assert metadata["aggregate_notional_complete"] is False
-
-    class Scalars:
-        def all(self):
-            return [final]
-
-    class Result:
-        def scalars(self):
-            return Scalars()
-
-    class Database:
-        async def execute(self, _statement):
-            return Result()
-
-    assert asyncio.run(execution._recent_completed_trade_returns(Database(), None, 5)) == []
 
 
 def test_identity_quarantine_commits_before_denied_request_rolls_back(tmp_path, monkeypatch):
