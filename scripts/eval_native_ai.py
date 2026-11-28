@@ -233,9 +233,10 @@ def _score_case(case: dict[str, Any], prediction: Any, *, check_contract: bool =
     spec = _unwrap_prediction(prediction)
     expected = case["expect"]
     raw_warnings = spec.get("validation_warnings", []) if spec else []
-    warnings = " | ".join(raw_warnings) if isinstance(raw_warnings, list) and all(
+    warnings_valid = isinstance(raw_warnings, list) and all(
         isinstance(item, str) for item in raw_warnings
-    ) else ""
+    )
+    warnings = " | ".join(raw_warnings) if warnings_valid else ""
     checks: list[dict[str, Any]] = []
     failures = _contract_failures(spec) if check_contract else ([] if spec is not None else ["output was not an object"])
     if spec is None:
@@ -264,12 +265,12 @@ def _score_case(case: dict[str, Any], prediction: Any, *, check_contract: bool =
             # Never include caller labels or model output: either can contain prompt text.
             failures.append(f"field mismatch: {key}")
     for marker in expected.get("warns", []):
-        passed = marker in warnings
+        passed = warnings_valid and marker in warnings
         checks.append({"field": "warning", "passed": passed})
         if not passed:
             failures.append("required warning was not present")
     for marker in expected.get("no_warns", []):
-        passed = marker not in warnings
+        passed = warnings_valid and marker not in warnings
         checks.append({"field": "warning", "passed": passed})
         if not passed:
             failures.append("forbidden warning was present")
