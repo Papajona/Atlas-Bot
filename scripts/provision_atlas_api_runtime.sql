@@ -152,6 +152,24 @@ GRANT SELECT, INSERT, DELETE
 GRANT USAGE, SELECT
     ON SEQUENCE public.customer_benchmark_captures_id_seq TO atlas_api_runtime;
 
+-- RLS is enabled by migration 0062. The trusted server-only runtime role
+-- receives only the SELECT/INSERT/DELETE policies needed by the capture API.
+DROP POLICY IF EXISTS customer_benchmark_captures_runtime_select
+    ON public.customer_benchmark_captures;
+DROP POLICY IF EXISTS customer_benchmark_captures_runtime_insert
+    ON public.customer_benchmark_captures;
+DROP POLICY IF EXISTS customer_benchmark_captures_runtime_delete
+    ON public.customer_benchmark_captures;
+CREATE POLICY customer_benchmark_captures_runtime_select
+    ON public.customer_benchmark_captures
+    FOR SELECT TO atlas_api_runtime USING (true);
+CREATE POLICY customer_benchmark_captures_runtime_insert
+    ON public.customer_benchmark_captures
+    FOR INSERT TO atlas_api_runtime WITH CHECK (true);
+CREATE POLICY customer_benchmark_captures_runtime_delete
+    ON public.customer_benchmark_captures
+    FOR DELETE TO atlas_api_runtime USING (true);
+
 DO $atlas_benchmark_capture_update_guard$
 BEGIN
     IF has_table_privilege(
