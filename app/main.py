@@ -8051,7 +8051,7 @@ async def customer_benchmark_capture_status(authorization: str | None = Header(d
         profile, _claims = await get_customer(authorization, db, require_aal2=False)
         from .benchmark_capture import benchmark_capture_permissions
         permissions = await benchmark_capture_permissions(db)
-        if not permissions["can_select"] or not permissions["can_delete"]:
+        if not permissions["can_select"]:
             return {
                 "status": "UNAVAILABLE",
                 "count": None,
