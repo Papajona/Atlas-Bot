@@ -1212,6 +1212,8 @@ class StrategyOutcome(Base):
     """
     __tablename__ = "strategy_outcomes"
     __table_args__ = (
+        # Backward scans on this unique btree index bound per-trade risk history
+        # queries with ORDER BY sequence DESC LIMIT max+1.
         UniqueConstraint("trade_id", "sequence", name="uq_strategy_outcome_trade_sequence"),
         Index("ix_strategy_outcome_customer_strategy_created", "customer_id", "strategy", "created_at"),
         Index("ix_strategy_outcome_symbol_regime_created", "symbol", "regime", "created_at"),
