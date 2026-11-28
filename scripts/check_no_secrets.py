@@ -118,6 +118,16 @@ def _inside_quoted_literal(line: str, position: int) -> bool:
     return quote is not None
 
 
+def _is_assignment_context(line: str, position: int) -> bool:
+    """Accept real line assignments or explicitly quoted embedded config values."""
+    prefix = line[:position]
+    if not prefix.strip():
+        return True
+    if re.fullmatch(r"\\s*(?:-\\s*)?(?:export\\s+)?", prefix, re.IGNORECASE):
+        return True
+    return _inside_quoted_literal(line, position)
+
+
 CODE_ATTRIBUTE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)+$")
 ANGLE_PLACEHOLDER = re.compile(
     r"(?i)^<(?:your(?:[-_ ][a-z0-9_-]+)?|placeholder|example|redacted|unset|"
@@ -352,6 +362,7 @@ RECOVERY_INSTRUCTION_PHRASES = (
 def _is_bip39_wordlist_phrase(value: str) -> bool:
     """Detect full-length phrases from supported BIP-39 wordlists, even with a bad checksum."""
     candidate = unicodedata.normalize("NFKD", value).replace("\u3000", " ")
+    candidate = re.sub(r"\\\\[rn]", " ", candidate)
     words = candidate.split()
     if len(words) not in BIP39_WORD_COUNTS:
         return False
@@ -974,6 +985,8 @@ def scan() -> list[str]:
                                     and not ANGLE_PLACEHOLDER.fullmatch(bare_source_value)
                                 )
                     else:
+                        if not _is_assignment_context(line, seed_match.start()):
+                            continue
                         key_kind = _credential_key_kind(seed_match.group("key"))
                         if key_kind in {"mnemonic", "seed", "seedphrase", "recoveryphrase"}:
                             # A bare "seed" field is also commonly used for numeric
@@ -986,11 +999,11 @@ def scan() -> list[str]:
                         else:
                             seed_value = raw_seed_value.strip('"').strip("'").strip().lower()
                             placeholder_value = seed_value.rstrip("\\\\").strip()
+                            angle_placeholder = ANGLE_PLACEHOLDER.fullmatch(placeholder_value)
+                            bracketed_hex_key = re.fullmatch(r"<[0-9a-f]{32,}>", seed_value) is not None
                             sensitive_seed_value = (
                                 seed_value not in PLACEHOLDERS
-                                and "<" not in seed_value
-                                and ">" not in seed_value
-                                and not ANGLE_PLACEHOLDER.fullmatch(placeholder_value)
+                                and (not angle_placeholder or bracketed_hex_key)
                             )
                         sensitive_source_value = sensitive_seed_value
                     if sensitive_source_value:
@@ -1001,11 +1014,11 @@ def scan() -> list[str]:
                 continue
             for match in ASSIGNMENT.finditer(line):
                 if is_yaml and yaml_parsed:
-                    yaml_key = _credential_key_kind(match.group("key"))
-                    if yaml_key in {"mnemonic", "seed", "seedphrase", "recoveryphrase", "privatekey"}:
-                        # These keys are validated against YAML mapping structure above.
-                        # Do not reinterpret the same words inside block-scalar prose.
-                        continue
+                    # Parsed YAML mappings are the authoritative structure. Do not
+                    # reinterpret words inside descriptions or scalar prose as keys.
+                    continue
+                if not source_code and not _is_assignment_context(line, match.start()):
+                    continue
                 value = match.group("value").lower()
                 remainder = line[match.end():].lstrip()
                 source_code = path.suffix.lower() in SOURCE_CODE_SUFFIXES
