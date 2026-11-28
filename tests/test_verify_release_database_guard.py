@@ -123,6 +123,66 @@ def test_live_money_runtime_verifier_normalizes_legacy_postgres_urls_for_async_a
     assert "DATABASE_URL=postgresql://" not in docs
 
 
+def test_live_money_runtime_normalizer_wiring_passes_secret_only_over_stdin():
+    import os
+    import subprocess
+    import tempfile
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1]
+    verifier = root / "deploy" / "verify-live-money-runtime.sh"
+
+    with tempfile.TemporaryDirectory() as temporary:
+        temp = Path(temporary)
+        bin_dir = temp / "bin"
+        bin_dir.mkdir()
+        argv_log = temp / "argv.log"
+        stdin_capture = temp / "stdin.txt"
+        fake_python = bin_dir / "python"
+        fake_python.write_text(
+            "#!/bin/sh\n"
+            'printf "%s\\n" "$*" >> "$ATLAS_TEST_ARGV_LOG"\n'
+            'if [ "$#" -eq 1 ] && [ "$1" = "scripts/normalize_asyncpg_database_url.py" ]; then\n'
+            '  if [ "${DATABASE_URL+x}" = "x" ]; then printf "DATABASE_URL leaked to normalizer\\n" >> "$ATLAS_TEST_ARGV_LOG"; fi\n'
+            '  cat > "$ATLAS_TEST_STDIN"\n'
+            '  printf "%s\\n" "$ATLAS_TEST_NORMALIZED_URL"\n'
+            "fi\n"
+            "exit 0\n",
+            encoding="utf-8",
+        )
+        fake_python.chmod(0o755)
+
+        secret_url = "POSTGRESQL://atlas:top-secret@127.0.0.1:5432/verify?sslmode=require"
+        normalized_url = "postgresql+asyncpg://atlas:top-secret@127.0.0.1:5432/verify?ssl=require"
+        env = os.environ.copy()
+        env.update(
+            {
+                "PATH": str(bin_dir) + os.pathsep + env.get("PATH", ""),
+                "DATABASE_URL": secret_url,
+                "ATLAS_TEST_ARGV_LOG": str(argv_log),
+                "ATLAS_TEST_STDIN": str(stdin_capture),
+                "ATLAS_TEST_NORMALIZED_URL": normalized_url,
+            }
+        )
+
+        result = subprocess.run(
+            ["bash", str(verifier)],
+            cwd=root,
+            env=env,
+            text=True,
+            capture_output=True,
+            timeout=30,
+            check=False,
+        )
+
+        assert result.returncode == 0, result.stdout + "\\n" + result.stderr
+        invocations = argv_log.read_text(encoding="utf-8").splitlines()
+        assert invocations[0] == "scripts/normalize_asyncpg_database_url.py"
+        assert not any("top-secret" in invocation for invocation in invocations)
+        assert "DATABASE_URL leaked to normalizer" not in argv_log.read_text(encoding="utf-8")
+        assert stdin_capture.read_text(encoding="utf-8") == secret_url
+
+
 @pytest.mark.parametrize(
     ("database_url", "expected"),
     [
