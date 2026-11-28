@@ -123,7 +123,7 @@ def _is_assignment_context(line: str, position: int) -> bool:
     prefix = line[:position]
     if not prefix.strip():
         return True
-    if re.fullmatch(r"\\s*(?:-\\s*)?(?:export\\s+)?", prefix, re.IGNORECASE):
+    if re.fullmatch(r"\s*(?:-\s*)?(?:export\s+)?", prefix, re.IGNORECASE):
         return True
     return _inside_quoted_literal(line, position)
 
