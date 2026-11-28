@@ -6,9 +6,13 @@ set -euo pipefail
 # It does not enable live trading.
 : "${DATABASE_URL:?Set DATABASE_URL to a PostgreSQL database}"
 
+# Keep the credential as a shell-only variable while normalizing it. This prevents
+# intermediate pipeline processes (including env itself) from inheriting DATABASE_URL.
+export -n DATABASE_URL
+
 # Alembic uses SQLAlchemy's asyncpg driver. Normalize legacy PostgreSQL URL
 # schemes and libpq sslmode query parameters to asyncpg's ssl parameter before
-# the database guard and Alembic consume the URL.
+# the database guard and Alembic consume the URL. The URL is sent only on stdin.
 DATABASE_URL="$(printf '%s' "$DATABASE_URL" | env -u DATABASE_URL python scripts/normalize_asyncpg_database_url.py)"
 export DATABASE_URL
 
