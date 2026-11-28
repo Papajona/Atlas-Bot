@@ -1621,3 +1621,16 @@ def test_secret_scanner_captures_hyphenated_assignment_prefixes(
         "prefixed-api-key.env:1: credential-like assignment" in item
         for item in findings
     )
+
+
+def test_secret_scanner_allows_angle_placeholder_private_key_reference_with_shell_continuation(
+    tmp_path, monkeypatch
+):
+    reference = (
+        "SECRET_MODEL_SIGNING_PRIVATE_REF="
+        "atlas-model-signing-private-key:<v> " + "\\\\" + "\\n"
+    )
+    (tmp_path / "deploy-reference.md").write_text(reference, encoding="utf-8")
+    monkeypatch.setattr(check_no_secrets, "ROOT", tmp_path)
+
+    assert check_no_secrets.scan() == []
