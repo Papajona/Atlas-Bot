@@ -7,7 +7,7 @@ import math
 import os
 import uuid
 from datetime import date, datetime, timedelta, timezone
-from decimal import Decimal, ROUND_HALF_EVEN, localcontext
+from decimal import Decimal, InvalidOperation, ROUND_HALF_EVEN, localcontext
 from typing import Any
 
 from sqlalchemy import select, func, or_
