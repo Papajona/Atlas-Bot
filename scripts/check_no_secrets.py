@@ -30,13 +30,13 @@ TEXT_SUFFIXES = {
     ".dockerignore", ".conf", ".cfg", ".lock", ".patch",
 }
 SCANNED_TEXT_FILENAMES = {".dockerignore", "Makefile", "Procfile"}
-ASSIGNMENT = re.compile(r"""(?i)(?<![A-Za-z0-9_])["']?(?P<key>(?:[A-Za-z_][A-Za-z0-9_]*\.)*(?:[A-Za-z_][A-Za-z0-9_]*_)?(?:api[_-]?key|api[_-]?secret|secret[_-]?key|private[_-]?key|encryption[_-]?key|signing[_-]?key|service[_-]?role[_-]?key|password|token|mnemonic|seed|seed[_-]?phrase|recovery[_-]?phrase))["']?\s*[:=]\s*["']?(?P<value>[A-Za-z0-9_+/=.-]{20,})""")
+ASSIGNMENT = re.compile(r"""(?i)(?<![A-Za-z0-9_])["']?(?P<key>(?:[A-Za-z_][A-Za-z0-9_]*\.)*(?:[A-Za-z0-9]+[_-])*(?:api[_-]?key|api[_-]?secret|secret[_-]?key|private[_-]?key|encryption[_-]?key|signing[_-]?key|service[_-]?role[_-]?key|password|token|mnemonic|seed|seed[_-]?phrase|recovery[_-]?phrase))["']?\s*[:=]\s*["']?(?P<value>[A-Za-z0-9_+/=.-]{20,})""")
 SOURCE_CODE_SUFFIXES = {
     ".py", ".js", ".ts", ".tsx", ".mjs", ".cjs", ".java", ".kt", ".sh", ".bash"
 }
 HELPER_IDENTIFIER = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 PRIVATE_KEY = re.compile(r"^\s*-----BEGIN (?:RSA |EC |OPENSSH |)PRIVATE KEY-----\s*$")
-TRON_SEED = re.compile(r"""(?i)(?:^\s*|\{\s*|,\s*|\[\s*)(?:[A-Za-z_][A-Za-z0-9_]*\.)*(?:-\s*)?(?:export\s+)?["']?(?P<key>mnemonic|seed|seed[_-]?phrase|recovery[_-]?phrase|private[_-]?key)["']?\s*[:=]\s*(?P<value>"[^"\r\n]*"|'[^'\r\n]*'|[^#\r\n]+)""")
+TRON_SEED = re.compile(r"""(?i)(?<![A-Za-z0-9_])(?:[A-Za-z_][A-Za-z0-9_]*\\.)*(?:-\\s*)?(?:export\\s+)?["']?(?P<key>mnemonic|seed|seed[_-]?phrase|recovery[_-]?phrase|private[_-]?key)["']?\\s*[:=]\\s*(?P<value>"[^"\\r\\n]*"|'[^'\\r\\n]*'|[^#\\r\\n]+)""")
 TRON_SEED_IN_SOURCE = re.compile(
     r"""(?i)(?<![A-Za-z0-9_])(?:[A-Za-z_][A-Za-z0-9_]*\.)*(?:-\s*)?(?:export\s+)?["']?(?P<key>mnemonic|seed|seed[_-]?phrase|recovery[_-]?phrase|private[_-]?key)["']?\s*[:=]\s*(?P<value>(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')(?:\s*\+\s*(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[A-Za-z_][A-Za-z0-9_.]*))*|[^#\r\n]+)"""
 )
@@ -802,6 +802,41 @@ def _find_triple_quoted_source_assignments(source: str) -> set[int]:
     return findings
 
 
+JS_TEMPLATE_LITERAL_SUFFIXES = {".js", ".ts", ".tsx", ".mjs", ".cjs"}
+# Complete backtick literals may span physical lines; the bounded value keeps
+# pathological inputs from forcing an unbounded scan.
+TEMPLATE_LITERAL_SOURCE_ASSIGNMENT = re.compile(
+    r"""(?is)(?<![A-Za-z0-9_])(?:[A-Za-z_][A-Za-z0-9_]*\\.)*(?:export\\s+)?["']?(?P<key>mnemonic|seed|seed[_-]?phrase|recovery[_-]?phrase|private[_-]?key)["']?\\s*[:=]\\s*(?:(?:[A-Za-z_$][A-Za-z0-9_$]*(?:\\.[A-Za-z_$][A-Za-z0-9_$]*)*)\\s*)?\\x60(?P<value>(?:\\\\.|[^\\x60\\\\]){0,65536}?)\\x60"""
+)
+
+
+def _find_multiline_template_literal_assignments(source: str) -> set[int]:
+    """Return key line numbers whose complete JS/TS template literal holds credential material.
+
+    Line-by-line checks never see a recovery phrase split across physical lines
+    of one backtick literal, so the assembled literal is evaluated here.
+    """
+    findings: set[int] = set()
+    for match in TEMPLATE_LITERAL_SOURCE_ASSIGNMENT.finditer(source):
+        key_kind = _credential_key_kind(match.group("key"))
+        value = _mask_template_interpolations(match.group("value")).strip()
+        if key_kind in {"mnemonic", "seed", "seedphrase", "recoveryphrase"}:
+            sensitive = _is_likely_recovery_phrase(value)
+        elif key_kind == "privatekey":
+            sensitive = (
+                re.search(r"-----BEGIN (?:RSA |EC |OPENSSH |)PRIVATE KEY-----", value) is not None
+                or re.search(
+                    r"(?<![A-Za-z0-9])[A-Za-z0-9_+/=.-]{20,}(?![A-Za-z0-9])",
+                    value,
+                ) is not None
+            )
+        else:
+            sensitive = False
+        if sensitive:
+            findings.add(source.count("\\n", 0, match.start("key")) + 1)
+    return findings
+
+
 def scan() -> list[str]:
     findings=[]
     for path in ROOT.rglob("*"):
@@ -835,6 +870,10 @@ def scan() -> list[str]:
             _find_triple_quoted_source_assignments(text)
             if suffix in SOURCE_CODE_SUFFIXES else set()
         )
+        template_literal_findings = (
+            _find_multiline_template_literal_assignments(text)
+            if suffix in JS_TEMPLATE_LITERAL_SUFFIXES else set()
+        )
         documented_recovery_findings = (
             _find_documented_recovery_assignments(lines)
             if suffix in {".md", ".txt"} else {}
@@ -845,6 +884,9 @@ def scan() -> list[str]:
                 continue
             multiline_seed_key = multiline_seed_findings.get(lineno)
             if multiline_seed_key:
+                findings.append(f"{path.relative_to(ROOT)}:{lineno}: seed/private-key assignment")
+                continue
+            if lineno in template_literal_findings:
                 findings.append(f"{path.relative_to(ROOT)}:{lineno}: seed/private-key assignment")
                 continue
             documented_recovery_key = documented_recovery_findings.get(lineno)
