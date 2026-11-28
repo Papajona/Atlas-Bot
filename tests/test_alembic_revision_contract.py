@@ -11,9 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def test_repository_alembic_graph_has_the_expected_single_head():
-    assert expected_alembic_heads(ROOT / "alembic" / "versions") == {
-        "0069_customer_equity_history_and_workspace_preferences"
-    }
+    assert expected_alembic_heads(ROOT / "alembic" / "versions") == {"0070_live_fee_reconciliation_provenance"}
 
 
 def test_alembic_revision_contract_supports_multiple_heads_and_merge_revisions(tmp_path):
@@ -61,9 +59,7 @@ def test_integrated_alembic_chain_has_the_expected_single_head():
     ).read_text(encoding="utf-8")
     assert 'revision = "0064_strategy_outcome_recent_index"' in migration
     assert 'down_revision = "0063_webhook_events_created_at_index"' in migration
-    assert expected_alembic_heads(ROOT / "alembic" / "versions") == {
-        "0069_customer_equity_history_and_workspace_preferences"
-    }
+    assert expected_alembic_heads(ROOT / "alembic" / "versions") == {"0070_live_fee_reconciliation_provenance"}
 
 
 def test_integrated_migration_chain_is_linear_and_keeps_all_feature_revisions():
