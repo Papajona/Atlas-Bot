@@ -129,6 +129,8 @@ async def _recent_completed_trade_returns(db, customer_id: int | None, limit: in
     returns: list[float] = []
     seen_trade_ids: set[int] = set()
     for row in rows:
+        if str(getattr(row, "lifecycle_status", "")).upper() != "CLOSED":
+            continue
         trade_id = getattr(row, "trade_id", None)
         if trade_id is not None and int(trade_id) in seen_trade_ids:
             continue
