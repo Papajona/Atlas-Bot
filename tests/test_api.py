@@ -73,7 +73,11 @@ def test_existing_active_profile_email_backfill_rejects_unconfirmed_auth_email(m
     db = _CustomerIdentityDatabase(profile)
 
     async def verified_claims(_authorization, *, require_aal2=True):
-        return {"sub": auth_id, "email": ""}
+        return {
+            "sub": auth_id,
+            "email": "existing@example.test",
+            "email_confirmed_at": "2026-11-28T00:00:00Z",
+        }
 
     async def auth_user(_token):
         return {
