@@ -247,3 +247,16 @@ def test_only_negated_strategy_families_are_treated_as_unnamed_fallback():
         for warning in draft["validation_warnings"]
     )
 
+
+
+def test_eval_native_ai_no_warns_does_not_pass_malformed_warning_payload():
+    from scripts.eval_native_ai import _score_case
+
+    case = {"id": "malformed-warnings", "expect": {"no_warns": ["unsafe"]}}
+    checks, _failures = _score_case(
+        case,
+        {"validation_warnings": "not-a-list"},
+        check_contract=False,
+    )
+
+    assert checks == [{"field": "warning", "passed": False}]
