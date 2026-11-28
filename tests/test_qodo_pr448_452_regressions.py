@@ -21,12 +21,14 @@ def test_customer_profile_backfill_uses_auth_claims_without_name_only_network_ca
     assert "_supabase_user(_bearer_token(authorization))" in auth_helper
     assert 'confirmed = bool(user.get("email_confirmed_at"))' in auth_helper
     assert "if confirmed else \"\"" in auth_helper
-    assert "_CUSTOMER_AUTH_PII_CACHE_TTL_SECONDS = 60.0" in source
-    assert "profile.email = email" in block
+    assert "_CUSTOMER_AUTH_PII_CACHE" not in source
+    assert "if not profile.email and email and not identity_review_required:" in block
     assert "profile.display_name = name" in block
     assert "if not profile.display_name and name:" in block
     assert "if not str(profile.display_name" not in block
-    assert 'profile.status = "PENDING_IDENTITY_REVIEW"' not in block
+    assert 'profile.status = "PENDING_IDENTITY_REVIEW"' in block
+    assert "await _quarantine_customer_identity_review(profile.id)" in block
+    assert "await quarantine_db.commit()" in source
     assert "has_unmapped_legacy_customer_identity(db)" in block
 
 
