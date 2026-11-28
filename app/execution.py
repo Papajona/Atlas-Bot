@@ -72,7 +72,13 @@ def _aggregate_completed_strategy_outcomes(outcomes):
     total_net = sum((Decimal(str(row.net_pnl or 0)) for row in rows), Decimal("0"))
     total_realized = sum((Decimal(str(row.realized_pnl or 0)) for row in rows), Decimal("0"))
     total_fee = sum((Decimal(str(row.fee or 0)) for row in rows), Decimal("0"))
-    if notional_complete and total_notional > 0:
+    fee_basis_complete = all(
+        Decimal(str(row.fee or 0)).is_finite()
+        and Decimal(str(row.net_pnl or 0)).is_finite()
+        for row in rows
+    )
+    aggregate_complete = bool(notional_complete and total_notional > 0 and fee_basis_complete)
+    if aggregate_complete:
         final.net_return_bps = float(total_net / total_notional * Decimal("10000"))
         final.return_bps = float(total_realized / total_notional * Decimal("10000"))
     else:
@@ -92,12 +98,6 @@ def _aggregate_completed_strategy_outcomes(outcomes):
     except (TypeError, ValueError):
         metadata = {}
     if isinstance(metadata, dict):
-        fee_basis_complete = all(
-            Decimal(str(row.fee or 0)).is_finite()
-            and Decimal(str(row.net_pnl or 0)).is_finite()
-            for row in rows
-        )
-        aggregate_complete = bool(notional_complete and total_notional > 0 and fee_basis_complete)
         metadata["aggregate_fill_count"] = len(rows)
         metadata["aggregate_closing_notional"] = str(total_notional if notional_complete else Decimal("0"))
         metadata["aggregate_notional_complete"] = bool(notional_complete and total_notional > 0)
