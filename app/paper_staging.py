@@ -478,7 +478,12 @@ async def paper_staging_stylesheet():
 
 
 # Reject oversized customer-paper request bodies before auth/route handlers buffer them.
-app.add_middleware(BodySizeLimitMiddleware, max_bytes=settings.max_request_body_bytes)
+app.add_middleware(
+    BodySizeLimitMiddleware,
+    max_bytes=settings.max_request_body_bytes,
+    body_idle_timeout_seconds=settings.request_body_idle_timeout_seconds,
+    body_total_timeout_seconds=settings.request_body_total_timeout_seconds,
+)
 
 # Preserve the existing per-IP plus per-authenticated-identity rate limiter without
 # mounting the main application's production routes or lifespan.
