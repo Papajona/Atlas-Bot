@@ -4015,6 +4015,13 @@ async def get_customer(
         if not identity_review_required:
             profile.status = "ACTIVE"
             await db.flush()
+    elif (
+        profile is not None
+        and identity_review_required
+        and str(profile.status or "").upper() == "ACTIVE"
+    ):
+        profile.status = "PENDING_IDENTITY_REVIEW"
+        await db.flush()
 
     if identity_review_required and not allow_identity_review_summary:
         raise HTTPException(
