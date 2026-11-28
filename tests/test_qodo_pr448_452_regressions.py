@@ -341,17 +341,39 @@ def test_live_and_paper_partial_close_fees_use_only_the_incremental_fill_fee():
     assert paper_start < paper_apply
 
 
-def test_risk_sample_excludes_a_trade_when_its_fill_history_exceeds_the_cap():
-    source = (ROOT / "app/main.py").read_text(encoding="utf-8")
-    helper = source[
-        source.index("async def _recent_closed_platform_trade_returns"):
-        source.index('@app.get("/api/risk-dashboard/metrics")')
-    ]
-    assert "row_number().over(" in helper
-    assert "_RISK_OUTCOME_MAX_FILL_ROWS_PER_TRADE + 1" in helper
-    assert "incomplete_trade_ids = {" in helper
-    assert "int(outcome.trade_id) not in incomplete_trade_ids" in helper
-    assert "len(incomplete_trade_ids)" in helper
+def test_risk_sample_excludes_a_trade_when_fill_history_exceeds_the_cap():
+    max_rows = main._RISK_OUTCOME_MAX_FILL_ROWS_PER_TRADE
+
+    class Result:
+        def __init__(self, rows):
+            self.rows = rows
+
+        def all(self):
+            return self.rows
+
+        def scalars(self):
+            return self
+
+    class Database:
+        def __init__(self):
+            self.statements = []
+
+        async def execute(self, statement):
+            self.statements.append(statement)
+            if len(self.statements) == 1:
+                return Result([SimpleNamespace(trade_id=77)])
+            return Result([SimpleNamespace(trade_id=77) for _ in range(max_rows + 1)])
+
+    db = Database()
+    usable, incomplete = asyncio.run(main._recent_closed_platform_trade_returns(db))
+
+    assert usable == []
+    assert incomplete == 1
+    assert len(db.statements) == 2
+    per_trade_sql = str(db.statements[1].compile(compile_kwargs={"literal_binds": True}))
+    assert "LIMIT" in per_trade_sql
+    assert "sequence DESC" in per_trade_sql
+    assert "row_number" not in per_trade_sql.lower()
 
 
 def test_legacy_withdrawal_rows_are_not_misreported_as_auth_outages():
@@ -404,6 +426,7 @@ def test_partial_closes_are_aggregated_into_one_risk_observation():
     metadata = json.loads(final.metadata_json)
     assert metadata["aggregate_fill_count"] == 2
     assert metadata["aggregate_notional_complete"] is True
+    assert metadata["aggregate_fee_basis_complete"] is True
 
 
 def test_completed_trade_risk_window_uses_aggregate_rows_not_partial_fills():
@@ -412,19 +435,23 @@ def test_completed_trade_risk_window_uses_aggregate_rows_not_partial_fills():
     summary = SimpleNamespace(
         id=2, trade_id=10, lifecycle_status="CLOSED",
         created_at=None, net_return_bps=-20.0,
-        net_pnl=Decimal("-2.0"), closing_notional=Decimal("1000"),
-        fee_basis_complete=True,
+        net_pnl=Decimal("-2.0"), fee=Decimal("0.2"),
         metadata_json=json.dumps({
             "aggregate_notional_complete": True,
+            "aggregate_fee_basis_complete": True,
+            "aggregate_closing_notional": "1000",
             "aggregate_net_return_bps": "-20.0",
         }),
     )
     partial = SimpleNamespace(
         id=1, trade_id=10, lifecycle_status="PARTIAL_CLOSED",
         created_at=None, net_return_bps=-1000.0,
-        net_pnl=Decimal("-10"), closing_notional=Decimal("100"),
-        fee_basis_complete=False,
-        metadata_json=json.dumps({"closing_notional": "100"}),
+        net_pnl=Decimal("-10"), fee=Decimal("0.1"),
+        metadata_json=json.dumps({
+            "aggregate_notional_complete": False,
+            "aggregate_fee_basis_complete": True,
+            "closing_notional": "100",
+        }),
     )
 
     class Scalars:
@@ -858,3 +885,63 @@ def test_identity_review_summary_keeps_profile_quarantined_and_email_transient(m
     assert profile.status == "PENDING_IDENTITY_REVIEW"
     assert profile.email == ""
     assert profile.auth_identity_email == "confirmed@example.test"
+
+
+def test_verified_legacy_outcome_uses_existing_metadata_not_new_orm_columns():
+    legacy = SimpleNamespace(
+        id=7,
+        trade_id=77,
+        lifecycle_status="CLOSED",
+        created_at=None,
+        net_return_bps=-200.0,
+        net_pnl=Decimal("-5"),
+        fee=Decimal("0.1"),
+        metadata_json=json.dumps({"closing_notional": "250"}),
+    )
+
+    class Scalars:
+        def all(self):
+            return [legacy]
+
+    class Result:
+        def scalars(self):
+            return Scalars()
+
+    class Database:
+        async def execute(self, _statement):
+            return Result()
+
+    returns = asyncio.run(execution._recent_completed_trade_returns(Database(), None, 5))
+    assert returns == [-200.0]
+
+
+def test_incomplete_aggregate_zero_sentinel_is_never_a_risk_sample():
+    first = SimpleNamespace(
+        id=1, sequence=1, lifecycle_status="OPEN",
+        realized_pnl=Decimal("1"), net_pnl=Decimal("0.8"), fee=Decimal("0.2"),
+        net_return_bps=0.0, metadata_json=json.dumps({"closing_notional": "0"}),
+    )
+    final = SimpleNamespace(
+        id=2, sequence=2, lifecycle_status="OPEN",
+        realized_pnl=Decimal("1"), net_pnl=Decimal("0.8"), fee=Decimal("0.2"),
+        net_return_bps=0.0, metadata_json=json.dumps({"closing_notional": "0"}),
+    )
+    execution._aggregate_completed_strategy_outcomes([first, final])
+
+    assert final.net_return_bps == 0.0
+    metadata = json.loads(final.metadata_json)
+    assert metadata["aggregate_notional_complete"] is False
+
+    class Scalars:
+        def all(self):
+            return [final]
+
+    class Result:
+        def scalars(self):
+            return Scalars()
+
+    class Database:
+        async def execute(self, _statement):
+            return Result()
+
+    assert asyncio.run(execution._recent_completed_trade_returns(Database(), None, 5)) == []
