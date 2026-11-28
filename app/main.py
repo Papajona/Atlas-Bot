@@ -3914,21 +3914,9 @@ def approver_auth(admin_id: str, approver_token: str | None, admin_token: str | 
     return True
 
 
-_CUSTOMER_AUTH_PII_CACHE: dict[str, tuple[float, str, str, bool]] = {}
-_CUSTOMER_AUTH_PII_CACHE_TTL_SECONDS = 60.0
-
-
 async def _customer_auth_pii(auth_user_id: str, authorization: str | None):
-    """Return confirmed Auth email and optional name, briefly caching unconfirmed outcomes."""
+    """Return the current confirmed Auth email and optional name without caching PII."""
     uid = str(auth_user_id or "").strip()
-    cached = _CUSTOMER_AUTH_PII_CACHE.get(uid)
-    now = time.monotonic()
-    if cached:
-        expires_at, email, name, confirmed = cached
-        if expires_at > now:
-            return email, name, confirmed
-        _CUSTOMER_AUTH_PII_CACHE.pop(uid, None)
-
     user = await _supabase_user(_bearer_token(authorization))
     if str(user.get("id") or "") != uid:
         raise HTTPException(401, "Customer Auth identity could not be verified")
@@ -3936,19 +3924,6 @@ async def _customer_auth_pii(auth_user_id: str, authorization: str | None):
     email = str(user.get("email") or "").strip().lower()[:320] if confirmed else ""
     user_metadata = user.get("user_metadata") if isinstance(user.get("user_metadata"), dict) else {}
     name = str(user_metadata.get("full_name") or user_metadata.get("name") or "").strip()[:160]
-
-    if len(_CUSTOMER_AUTH_PII_CACHE) >= 2000:
-        for key, value in list(_CUSTOMER_AUTH_PII_CACHE.items()):
-            if value[0] <= now:
-                _CUSTOMER_AUTH_PII_CACHE.pop(key, None)
-        if len(_CUSTOMER_AUTH_PII_CACHE) >= 2000:
-            _CUSTOMER_AUTH_PII_CACHE.pop(next(iter(_CUSTOMER_AUTH_PII_CACHE)))
-    _CUSTOMER_AUTH_PII_CACHE[uid] = (
-        now + _CUSTOMER_AUTH_PII_CACHE_TTL_SECONDS,
-        email,
-        name,
-        confirmed,
-    )
     return email, name, confirmed
 
 
@@ -4053,13 +4028,13 @@ async def get_customer(
             )).scalar_one_or_none()
             if not profile:
                 raise
-            if not profile.email and email:
+            if not profile.email and email and not identity_review_required:
                 profile.email = email
             if not profile.display_name and name:
                 profile.display_name = name
             await db.flush()
     else:
-        if not profile.email and email:
+        if not profile.email and email and not identity_review_required:
             profile.email = email
         # Missing optional display metadata never triggers another Auth request.
         if not profile.display_name and name:
@@ -4067,6 +4042,11 @@ async def get_customer(
         await db.flush()
 
     profile.identity_review_required = identity_review_required
+    # A quarantined read-only summary may display the currently confirmed Auth
+    # address transiently, but must not persist it into the encrypted profile.
+    profile.auth_identity_email = (
+        email if identity_review_required and allow_identity_review_summary else None
+    )
     if profile.status != "ACTIVE" and not (
         allow_identity_review_summary
         and identity_review_required
@@ -5563,7 +5543,8 @@ async def customer_me(authorization: str | None = Header(default=None)):
         )
         sub = await _get_active_subscription(db, profile.id)
         await db.commit()
-        return {"id": profile.id, "auth_user_id": profile.auth_user_id, "email": profile.email,
+        return {"id": profile.id, "auth_user_id": profile.auth_user_id,
+                "email": getattr(profile, "auth_identity_email", None) or profile.email,
                 "display_name": profile.display_name, "status": profile.status,
                 "identity_review_required": bool(getattr(profile, "identity_review_required", False)),
                 "plan": sub.plan_code if sub else "free", "subscription_status": sub.status if sub else "active"}
