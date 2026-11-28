@@ -1268,3 +1268,49 @@ def test_existing_active_identified_customer_is_not_blocked_by_unrelated_legacy_
     assert returned.identity_review_required is False
     assert conflict_calls == []
     assert subscription_calls == [profile.id]
+
+
+def test_existing_customer_profile_with_unconfirmed_auth_email_is_denied(monkeypatch):
+    profile = SimpleNamespace(
+        id=990,
+        auth_user_id="existing-customer-unconfirmed",
+        email="stored@example.test",
+        display_name="Existing Customer",
+        status="ACTIVE",
+    )
+
+    class Result:
+        def scalar_one_or_none(self):
+            return profile
+
+    class Database:
+        async def execute(self, _statement):
+            return Result()
+
+    async def claims(_authorization, *, require_aal2=True):
+        return {
+            "sub": "existing-customer-unconfirmed",
+            "email": "stored@example.test",
+            "user_metadata": {},
+        }
+
+    async def auth_user(_token):
+        return {
+            "id": "existing-customer-unconfirmed",
+            "email": "stored@example.test",
+            "email_confirmed_at": None,
+            "user_metadata": {},
+        }
+
+    monkeypatch.setattr(main, "customer_claims", claims)
+    monkeypatch.setattr(main, "_supabase_user", auth_user)
+
+    with pytest.raises(main.HTTPException) as exc:
+        asyncio.run(
+            main.get_customer(
+                "Bearer token",
+                Database(),
+                require_aal2=False,
+            )
+        )
+    assert exc.value.status_code == 403
