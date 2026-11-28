@@ -8223,47 +8223,37 @@ def _recent_closed_platform_trade_query():
 
 
 async def _recent_closed_platform_trade_returns(db):
-    """Select bounded recent completed trades and bound the fills loaded per trade."""
+    """Select bounded recent trades and use indexed per-trade fill limits."""
     recent_trades = (await db.execute(_recent_closed_platform_trade_query())).all()
-    selected = [row.trade_id for row in recent_trades if row.trade_id is not None]
+    selected = list(dict.fromkeys(
+        int(row.trade_id) for row in recent_trades if row.trade_id is not None
+    ))
     if not selected:
         return [], 0
 
-    # Fetch at most MAX+1 rows per selected trade. The sentinel row detects a
-    # trade whose history exceeds the budget; its partial data is never used.
-    ranked_fills = (
-        select(
-            StrategyOutcome.id.label("outcome_id"),
-            StrategyOutcome.trade_id.label("trade_id"),
-            func.row_number().over(
-                partition_by=StrategyOutcome.trade_id,
-                order_by=(StrategyOutcome.created_at.asc(), StrategyOutcome.id.asc()),
-            ).label("fill_rank"),
+    complete_fills = []
+    incomplete_trade_ids: set[int] = set()
+    # StrategyOutcome has a unique btree index on (trade_id, sequence). Each
+    # lookup walks that index backward and stops at MAX+1; the extra row is an
+    # overflow sentinel, so a long history is rejected without ranking/scanning
+    # every fill for that trade.
+    for trade_id in selected:
+        result = await db.execute(
+            select(StrategyOutcome)
+            .where(
+                StrategyOutcome.trade_id == trade_id,
+                StrategyOutcome.customer_id.is_(None),
+                StrategyOutcome.lifecycle_status.in_(("CLOSED", "PARTIAL_CLOSED")),
+            )
+            .order_by(StrategyOutcome.sequence.desc(), StrategyOutcome.id.desc())
+            .limit(_RISK_OUTCOME_MAX_FILL_ROWS_PER_TRADE + 1)
         )
-        .where(
-            StrategyOutcome.trade_id.in_(selected),
-            StrategyOutcome.customer_id.is_(None),
-            StrategyOutcome.lifecycle_status.in_(("CLOSED", "PARTIAL_CLOSED")),
-        )
-        .subquery()
-    )
-    fill_rows = (await db.execute(
-        select(StrategyOutcome, ranked_fills.c.fill_rank)
-        .join(ranked_fills, StrategyOutcome.id == ranked_fills.c.outcome_id)
-        .where(ranked_fills.c.fill_rank <= _RISK_OUTCOME_MAX_FILL_ROWS_PER_TRADE + 1)
-        .order_by(StrategyOutcome.trade_id, ranked_fills.c.fill_rank)
-    )).all()
+        fills = list(result.scalars().all())
+        if len(fills) > _RISK_OUTCOME_MAX_FILL_ROWS_PER_TRADE:
+            incomplete_trade_ids.add(trade_id)
+            continue
+        complete_fills.extend(reversed(fills))
 
-    incomplete_trade_ids = {
-        int(outcome.trade_id)
-        for outcome, fill_rank in fill_rows
-        if int(fill_rank) > _RISK_OUTCOME_MAX_FILL_ROWS_PER_TRADE
-    }
-    complete_fills = [
-        outcome for outcome, fill_rank in fill_rows
-        if int(fill_rank) <= _RISK_OUTCOME_MAX_FILL_ROWS_PER_TRADE
-        and int(outcome.trade_id) not in incomplete_trade_ids
-    ]
     return (
         _aggregate_closed_outcome_fills(
             complete_fills,
