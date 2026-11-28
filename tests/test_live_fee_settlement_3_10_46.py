@@ -305,6 +305,28 @@ def test_terminal_fee_reconciliation_is_included_in_customer_scheduler_query():
     assert 'Trade.status.in_(["PENDING", "OPEN", "PARTIAL", "UNKNOWN"])' in scheduler
     assert "or_(" in scheduler
 
+    execution_source = (Path(__file__).resolve().parents[1] / "app" / "execution.py").read_text(
+        encoding="utf-8"
+    )
+    reconcile = execution_source[
+        execution_source.index("async def reconcile(exchange"):
+        execution_source.index("trades = (await db.execute(query))", execution_source.index("async def reconcile(exchange"))
+    ]
+    assert "or_(" in reconcile
+    assert 'Trade.status.in_(["PENDING", "OPEN", "PARTIAL", "UNKNOWN"])' in reconcile
+    assert "Trade.fee_reconciliation_pending.is_(True)" in reconcile
+
+    main_source = (Path(__file__).resolve().parents[1] / "app" / "main.py").read_text(
+        encoding="utf-8"
+    )
+    crypto_reconcile = main_source[
+        main_source.index("async def reconcile_crypto_orders"):
+        main_source.index("result = await reconcile(settings.default_exchange)")
+    ]
+    assert "or_(" in crypto_reconcile
+    assert 'Trade.status.in_(["PENDING", "OPEN", "PARTIAL", "UNKNOWN"])' in crypto_reconcile
+    assert "Trade.fee_reconciliation_pending.is_(True)" in crypto_reconcile
+
 
 def test_reconciled_fee_updates_each_partial_fill_and_final_aggregate_once():
     async def check(sessions):
