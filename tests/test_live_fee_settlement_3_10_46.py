@@ -1406,6 +1406,7 @@ def test_zero_fee_authoritative_snapshot_restores_open_position_basis():
                     "remaining": 0,
                     "average": 100,
                     "fee": {"currency": "USDT", "cost": "0"},
+                    "_atlas_fee_history_complete": True,
                 },
             )
             await db.commit()
@@ -2127,3 +2128,78 @@ def test_terminal_trade_rejects_stale_snapshot_but_accepts_verified_fee_history(
             assert position.entry_fee_basis_known is True
 
     asyncio.run(with_database(check))
+
+
+def test_verified_order_snapshot_cannot_clear_prior_unknown_fee_without_full_history():
+    trade = _trade(fee=Decimal("0"), fee_reconciliation_pending=True)
+
+    delta, cumulative, quality, note = execution._prepare_live_fee(
+        trade,
+        {"fee": {"cost": "0.02", "currency": "USDT"}, "id": "order-1"},
+        0.2,
+        60000,
+    )
+
+    assert delta == 0
+    assert cumulative == Decimal("0")
+    assert quality == UNVERIFIED
+    assert "complete broker trade history" in note
+    assert trade.fee_reconciliation_pending is True
+    provenance = json.loads(trade.fee_reconciliation_provenance_json)
+    assert provenance["status"] == "PENDING"
+    assert provenance["unresolved_observations"][0]["fee_entries"] == [
+        {"currency": "USDT", "cost": "0.02"}
+    ]
+
+
+def test_complete_trade_history_is_required_to_resolve_fee_provenance():
+    trade = _trade(fee=Decimal("0"), fee_reconciliation_pending=True)
+
+    delta, cumulative, quality, _note = execution._prepare_live_fee(
+        trade,
+        {
+            "fee": {"cost": "0.02", "currency": "USDT"},
+            "_atlas_fee_history_complete": True,
+            "id": "order-1",
+        },
+        0.2,
+        60000,
+    )
+
+    assert delta == Decimal("0.02")
+    assert cumulative == Decimal("0.02")
+    assert fee_quality_is_verified(quality)
+    assert trade.fee_reconciliation_pending is False
+    provenance = json.loads(trade.fee_reconciliation_provenance_json)
+    assert provenance["status"] == "RESOLVED"
+    assert provenance["resolution"]["source"] == "complete_broker_trade_history"
+
+
+def test_verified_zero_fee_snapshot_reconciles_unchanged_fill(monkeypatch):
+    calls = []
+
+    async def capture(_db, trade, fee, *, include_verified_components):
+        calls.append((trade, fee, include_verified_components))
+
+    monkeypatch.setattr(execution, "_apply_reconciled_live_fee_basis", capture)
+    trade = _trade(
+        filled_quantity=0.2,
+        requested_quantity=0.2,
+        quantity=0.2,
+        fee=Decimal("0"),
+        status="FILLED",
+    )
+
+    asyncio.run(
+        execution._apply_fill_to_position(
+            object(),
+            trade,
+            0.2,
+            60000,
+            current_fill_fee=Decimal("0"),
+            current_fill_fee_verified=True,
+        )
+    )
+
+    assert len(calls) == 1
+    assert calls[0][1:] == (Decimal("0"), True)
