@@ -152,23 +152,20 @@ GRANT SELECT, INSERT, DELETE
 GRANT USAGE, SELECT
     ON SEQUENCE public.customer_benchmark_captures_id_seq TO atlas_api_runtime;
 
--- RLS is enabled by migration 0062. The trusted server-only runtime role
--- receives only the SELECT/INSERT/DELETE policies needed by the capture API.
-DROP POLICY IF EXISTS customer_benchmark_captures_runtime_select
-    ON public.customer_benchmark_captures;
-DROP POLICY IF EXISTS customer_benchmark_captures_runtime_insert
-    ON public.customer_benchmark_captures;
-DROP POLICY IF EXISTS customer_benchmark_captures_runtime_delete
-    ON public.customer_benchmark_captures;
-CREATE POLICY customer_benchmark_captures_runtime_select
-    ON public.customer_benchmark_captures
-    FOR SELECT TO atlas_api_runtime USING (true);
-CREATE POLICY customer_benchmark_captures_runtime_insert
-    ON public.customer_benchmark_captures
-    FOR INSERT TO atlas_api_runtime WITH CHECK (true);
-CREATE POLICY customer_benchmark_captures_runtime_delete
-    ON public.customer_benchmark_captures
-    FOR DELETE TO atlas_api_runtime USING (true);
+-- RLS is enabled by migration 0062. This provisioning script may run before
+-- that migration, so add policies only when the capture table already exists.
+DO $atlas_benchmark_capture_policies$
+BEGIN
+    IF to_regclass('public.customer_benchmark_captures') IS NOT NULL THEN
+        EXECUTE 'DROP POLICY IF EXISTS customer_benchmark_captures_runtime_select ON public.customer_benchmark_captures';
+        EXECUTE 'DROP POLICY IF EXISTS customer_benchmark_captures_runtime_insert ON public.customer_benchmark_captures';
+        EXECUTE 'DROP POLICY IF EXISTS customer_benchmark_captures_runtime_delete ON public.customer_benchmark_captures';
+        EXECUTE 'CREATE POLICY customer_benchmark_captures_runtime_select ON public.customer_benchmark_captures FOR SELECT TO atlas_api_runtime USING (true)';
+        EXECUTE 'CREATE POLICY customer_benchmark_captures_runtime_insert ON public.customer_benchmark_captures FOR INSERT TO atlas_api_runtime WITH CHECK (true)';
+        EXECUTE 'CREATE POLICY customer_benchmark_captures_runtime_delete ON public.customer_benchmark_captures FOR DELETE TO atlas_api_runtime USING (true)';
+    END IF;
+END
+$atlas_benchmark_capture_policies$;
 
 DO $atlas_benchmark_capture_update_guard$
 BEGIN
