@@ -3974,28 +3974,16 @@ async def get_customer(
         profile.display_name if profile is not None else ""
     ) or "").strip()[:160]
 
-    if profile is None:
-        # A new profile is created only after an authoritative Auth lookup confirms
-        # the subject and email.
-        email, auth_name, confirmed = await _customer_auth_pii(uid, authorization)
-        if not confirmed or not email:
-            raise HTTPException(403, "A confirmed email address is required")
-        name = auth_name or name
-    elif not email:
-        # An existing ACTIVE user remains available if Auth is temporarily down or
-        # the latest address is still unconfirmed. Do not persist an unconfirmed
-        # replacement address into the encrypted profile.
-        try:
-            auth_email, auth_name, confirmed = await _customer_auth_pii(uid, authorization)
-            if confirmed:
-                email = auth_email
-            else:
-                logger.info("customer_auth_pii_backfill_unconfirmed auth_user_id=%s", uid)
-            name = auth_name or name
-        except HTTPException as exc:
-            if exc.status_code == 401:
-                raise
-            logger.warning("customer_auth_pii_backfill_unavailable: status=%s", exc.status_code)
+    # Auth confirmation is checked for every customer request, including an
+    # existing profile with a stored email. JWT email presence alone does not prove
+    # that the current Auth account remains confirmed.
+    auth_email, auth_name, confirmed = await _customer_auth_pii(uid, authorization)
+    if not confirmed or not auth_email:
+        raise HTTPException(403, "A confirmed email address is required")
+    auth_email_mismatch = bool(email and email != auth_email)
+    if not email:
+        email = auth_email
+    name = auth_name or name
 
     # The global legacy gate applies to new provisioning, and to existing profiles
     # already flagged or missing an encrypted email. It must not suspend unrelated
@@ -4007,6 +3995,7 @@ async def get_customer(
             and (
                 str(profile.status or "").upper() == "PENDING_IDENTITY_REVIEW"
                 or not str(profile.email or "").strip()
+                or auth_email_mismatch
             )
         )
     )
