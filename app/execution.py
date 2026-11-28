@@ -781,36 +781,96 @@ def _is_derivatives_market(broker) -> bool:
 def _prepare_live_fee(trade: Trade, order: dict[str, Any], filled: float, fill_price: float, taker_bps: float | None = None):
     """Set cumulative broker fees with Decimal and return the exact delta to settle.
 
-    Broker fees are cumulative per order, so only the increase over what was already
-    charged is settled. A fee whose currency cannot be converted is withheld until a
-    later broker snapshot supplies its authoritative denomination.
+    A previously withheld fee remains pending until a complete broker trade-history
+    page set accounts for every executed unit. A later order snapshot is not proof
+    that earlier unknown-currency fee components have been included.
     """
     prev = Decimal(str(trade.fee or 0)).quantize(
         Decimal("0.000001"), rounding=ROUND_HALF_EVEN
     )
     bps = Decimal(str(taker_bps if taker_bps is not None else PROFILES["crypto"].taker_bps))
+    order = order or {}
     observed_cumulative, quality, note = extract_order_fee_quote_decimal(
-        order or {}, trade.symbol, fill_price, filled, fallback_taker_bps=bps
+        order, trade.symbol, fill_price, filled, fallback_taker_bps=bps
     )
     pending_fee = bool(getattr(trade, "fee_reconciliation_pending", False))
+    history_complete = bool(order.get("_atlas_fee_history_complete"))
+    try:
+        provenance = json.loads(
+            getattr(trade, "fee_reconciliation_provenance_json", "{}") or "{}"
+        )
+    except (TypeError, ValueError):
+        provenance = {}
+    if not isinstance(provenance, dict):
+        provenance = {}
+    observations = provenance.get("unresolved_observations", [])
+    if not isinstance(observations, list):
+        observations = []
+
+    raw_entries = order.get("fees")
+    if not isinstance(raw_entries, list):
+        raw_fee = order.get("fee")
+        raw_entries = [raw_fee] if isinstance(raw_fee, dict) else []
+    safe_fee_entries = [
+        {
+            "currency": str(item.get("currency") or "").strip().upper()[:16],
+            "cost": str(item.get("cost") if item.get("cost") is not None else "")[:64],
+        }
+        for item in raw_entries
+        if isinstance(item, dict)
+    ]
+
+    def _record_pending_observation(observation_quality: str, observation_note: str) -> None:
+        observations.append({
+            "observed_at": utcnow().isoformat(),
+            "quality": observation_quality,
+            "note": str(observation_note or "")[:300],
+            "filled_quantity": str(filled),
+            "order_id": str(order.get("id") or "")[:120],
+            "fee_entries": safe_fee_entries,
+        })
+        provenance["unresolved_observations"] = observations[-20:]
+        provenance["status"] = "PENDING"
+        provenance["last_observed_at"] = observations[-1]["observed_at"]
+        trade.fee_reconciliation_provenance_json = json.dumps(
+            provenance, sort_keys=True, separators=(",", ":"), default=str
+        )
+
     if float(filled or 0) <= 0 and pending_fee:
-        # A zero-fill snapshot says nothing about a fee withheld on an earlier
-        # partial fill. Never let it clear the reconciliation queue or incident.
+        quality = UNVERIFIED
+        note = "zero-filled snapshot cannot reconcile a previously withheld live fee"
+
+    if pending_fee and fee_quality_is_verified(quality) and not history_complete:
         quality = UNVERIFIED
         note = (
-            "zero-filled snapshot cannot reconcile a previously withheld live fee"
+            "verified order snapshot cannot clear a previously withheld fee; "
+            "complete broker trade history is required"
         )
+
     if not fee_quality_is_verified(quality):
-        # Estimated amounts are not customer debits either. Queue them for a
-        # broker trade-history true-up just like an unknown denomination.
+        # Keep the original observation and the fact it remains unresolved. Do not
+        # let a later partial order snapshot silently replace missing fee history.
         trade.fee_reconciliation_pending = True
+        _record_pending_observation(quality, note)
         return Decimal("0"), prev, quality, note
-    # Only an authoritative fee for an executed fill clears the pending state.
-    # The flag changes in the same transaction as ledger settlement.
+
+    if pending_fee:
+        provenance["status"] = "RESOLVED"
+        provenance["resolved_at"] = utcnow().isoformat()
+        provenance["resolution"] = {
+            "source": "complete_broker_trade_history",
+            "filled_quantity": str(filled),
+            "fee_total_quote": str(observed_cumulative),
+            "fee_entries": safe_fee_entries,
+        }
+        provenance["unresolved_observations"] = observations[-20:]
+        trade.fee_reconciliation_provenance_json = json.dumps(
+            provenance, sort_keys=True, separators=(",", ":"), default=str
+        )
+
+    # A pending record is cleared only after the full broker history helper has
+    # verified that every executed unit is represented by fee-denominated fills.
     trade.fee_reconciliation_pending = False
-    # Match ledger Numeric(38,6) booking semantics on the cumulative amount, not
-    # by rounding each raw delta independently. This avoids repeated sub-micro fees
-    # accumulating a different total in the trade row than in the ledger.
     cum = max(observed_cumulative, prev).quantize(
         Decimal("0.000001"), rounding=ROUND_HALF_EVEN
     )
@@ -1753,7 +1813,7 @@ async def _apply_fill_to_position(
     previous_filled_quantity = Decimal(str(trade.filled_quantity or 0))
     delta = max(0.0, new_filled - trade.filled_quantity)
     if delta <= 0 or fill_price <= 0:
-        if current_fill_fee_verified and Decimal(str(current_fill_fee or 0)) > 0:
+        if current_fill_fee_verified:
             await _apply_reconciled_live_fee_basis(
                 db, trade, Decimal(str(current_fill_fee)),
                 include_verified_components=(
@@ -3998,6 +4058,7 @@ def _merge_authoritative_trade_history_fee(
     # The fee parser prefers the list form; store the verified sum only once.
     enriched.pop("fee", None)
     enriched["fees"] = [{"cost": str(total_fee), "currency": fee_currency}]
+    enriched["_atlas_fee_history_complete"] = True
     return enriched
 
 
