@@ -704,3 +704,62 @@ def test_withdrawal_dashboard_renders_customer_email_status():
     ).read_text(encoding="utf-8")
     assert "Email status:" in ui
     assert "esc(x.customer_email_status||'UNKNOWN')" in ui
+
+
+def test_customer_auth_pii_rechecks_confirmation_instead_of_caching_revoked_email(monkeypatch):
+    calls = []
+
+    async def auth_user(_token):
+        calls.append(True)
+        if len(calls) == 1:
+            return {
+                "id": "customer-1",
+                "email": "verified@example.test",
+                "email_confirmed_at": "2026-11-27T00:00:00Z",
+                "user_metadata": {},
+            }
+        return {
+            "id": "customer-1",
+            "email": "verified@example.test",
+            "email_confirmed_at": None,
+            "user_metadata": {},
+        }
+
+    monkeypatch.setattr(main, "_supabase_user", auth_user)
+    first = asyncio.run(main._customer_auth_pii("customer-1", "Bearer token"))
+    second = asyncio.run(main._customer_auth_pii("customer-1", "Bearer token"))
+
+    assert first == ("verified@example.test", "", True)
+    assert second == ("", "", False)
+    assert len(calls) == 2
+
+
+def test_identity_review_summary_never_persists_auth_email_to_quarantined_profile():
+    source = (Path(__file__).resolve().parents[1] / "app" / "main.py").read_text(
+        encoding="utf-8"
+    )
+    get_customer = source[
+        source.index("async def get_customer("):
+        source.index("def _funding_signature_valid", source.index("async def get_customer("))
+    ]
+    assert "if not profile.email and email and not identity_review_required:" in get_customer
+    assert "profile.auth_identity_email =" in get_customer
+    assert "allow_identity_review_summary" in get_customer
+
+
+def test_withdrawal_auth_email_lookups_timeout_independently(monkeypatch):
+    async def resolve(auth_id):
+        if auth_id == "slow-user":
+            await asyncio.sleep(0.05)
+        return f"{auth_id}@example.test", "AUTH_EMAIL_CONFIRMED"
+
+    monkeypatch.setattr(main, "_resolve_withdrawal_auth_email", resolve)
+    monkeypatch.setattr(main, "_WITHDRAWAL_AUTH_LOOKUP_PER_ID_TIMEOUT_SECONDS", 0.01)
+    monkeypatch.setattr(main.settings, "supabase_auth_admin_key", "configured")
+
+    results = asyncio.run(
+        main._resolve_withdrawal_auth_emails_bounded(["slow-user", "fast-user"])
+    )
+
+    assert results["fast-user"] == ("fast-user@example.test", "AUTH_EMAIL_CONFIRMED")
+    assert results["slow-user"] == ("", "AUTH_LOOKUP_TIMEOUT")
