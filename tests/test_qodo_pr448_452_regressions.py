@@ -887,9 +887,13 @@ def test_identity_review_summary_keeps_profile_quarantined_and_email_transient(m
     async def legacy_conflict(_db):
         return True
 
+    async def persist_quarantine(_profile_id):
+        return True
+
     monkeypatch.setattr(main, "customer_claims", claims)
     monkeypatch.setattr(main, "_customer_auth_pii", confirmed_auth)
     monkeypatch.setattr(main, "has_unmapped_legacy_customer_identity", legacy_conflict)
+    monkeypatch.setattr(main, "_quarantine_customer_identity_review", persist_quarantine)
 
     returned, _claims = asyncio.run(
         main.get_customer(
