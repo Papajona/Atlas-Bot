@@ -212,3 +212,25 @@ def test_test_environment_can_use_remote_postgresql_database():
         database_url="postgresql+asyncpg://atlas:secret@db.example.com:5432/atlas",
     )
 
+
+
+@pytest.mark.parametrize("value", [-0.1, float("nan"), float("inf"), float("-inf")])
+def test_customer_paper_spot_taker_fee_must_be_finite_and_non_negative(value):
+    with pytest.raises(ValueError, match="CUSTOMER_PAPER_SPOT_TAKER_BPS"):
+        Settings(environment="test", customer_paper_spot_taker_bps=value)
+
+
+def test_request_body_timeout_settings_are_finite_positive_and_ordered():
+    Settings(
+        environment="test",
+        request_body_idle_timeout_seconds=5.0,
+        request_body_total_timeout_seconds=60.0,
+    )
+    with pytest.raises(ValueError, match="request body timeouts"):
+        Settings(environment="test", request_body_idle_timeout_seconds=float("nan"))
+    with pytest.raises(ValueError, match="REQUEST_BODY_TOTAL_TIMEOUT_SECONDS"):
+        Settings(
+            environment="test",
+            request_body_idle_timeout_seconds=10.0,
+            request_body_total_timeout_seconds=5.0,
+        )
