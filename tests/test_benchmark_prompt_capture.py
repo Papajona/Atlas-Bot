@@ -159,6 +159,16 @@ def test_benchmark_capture_runtime_role_has_only_required_table_access():
     provision = (ROOT / "scripts/provision_atlas_api_runtime.sql").read_text(encoding="utf-8")
     assert "GRANT SELECT, INSERT, DELETE ON TABLE public.customer_benchmark_captures TO atlas_api_runtime" in migration
     assert "GRANT USAGE, SELECT ON SEQUENCE public.customer_benchmark_captures_id_seq TO atlas_api_runtime" in migration
+    for policy in (
+        "customer_benchmark_captures_runtime_select",
+        "customer_benchmark_captures_runtime_insert",
+        "customer_benchmark_captures_runtime_delete",
+    ):
+        assert policy in migration
+        assert policy in provision
+    assert "FOR SELECT TO atlas_api_runtime USING (true)" in provision
+    assert "FOR INSERT TO atlas_api_runtime WITH CHECK (true)" in provision
+    assert "FOR DELETE TO atlas_api_runtime USING (true)" in provision
     assert "GRANT SELECT, INSERT, DELETE" in provision
     assert "ON TABLE public.customer_benchmark_captures TO atlas_api_runtime" in provision
     assert "ON SEQUENCE public.customer_benchmark_captures_id_seq TO atlas_api_runtime" in provision
