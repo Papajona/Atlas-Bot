@@ -985,9 +985,12 @@ def scan() -> list[str]:
                             )
                         else:
                             seed_value = raw_seed_value.strip('"').strip("'").strip().lower()
+                            placeholder_value = seed_value.rstrip("\\\\").strip()
                             sensitive_seed_value = (
                                 seed_value not in PLACEHOLDERS
-                                and not ANGLE_PLACEHOLDER.fullmatch(seed_value)
+                                and "<" not in seed_value
+                                and ">" not in seed_value
+                                and not ANGLE_PLACEHOLDER.fullmatch(placeholder_value)
                             )
                         sensitive_source_value = sensitive_seed_value
                     if sensitive_source_value:
