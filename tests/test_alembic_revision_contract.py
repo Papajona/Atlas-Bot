@@ -79,12 +79,13 @@ def test_integrated_migration_chain_is_linear_and_keeps_all_feature_revisions():
         "0067_service_role_customer_profiles_acl": "0066_pin_research_trigger_path",
         "0068_tron_sweep_txid_casefold_unique": "0067_service_role_customer_profiles_acl",
         "0069_customer_equity_history_and_workspace_preferences": "0068_tron_sweep_txid_casefold_unique",
+        "0070_live_fee_reconciliation_provenance": "0069_customer_equity_history_and_workspace_preferences",
     }
     for revision, parent in expected.items():
         migration = next(versions.glob(f"*{revision}.py")).read_text(encoding="utf-8")
         assert f'revision = "{revision}"' in migration
         assert f'down_revision = "{parent}"' in migration
-    assert expected_alembic_heads(versions) == {"0069_customer_equity_history_and_workspace_preferences"}
+    assert expected_alembic_heads(versions) == {"0070_live_fee_reconciliation_provenance"}
 
 
 def test_0066_pins_research_trigger_paths_and_revokes_public_execute():
