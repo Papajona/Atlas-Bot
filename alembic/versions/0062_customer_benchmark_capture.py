@@ -67,6 +67,12 @@ def upgrade() -> None:
             ) THEN
                 EXECUTE 'GRANT SELECT, INSERT, DELETE ON TABLE public.customer_benchmark_captures TO atlas_api_runtime';
                 EXECUTE 'GRANT USAGE, SELECT ON SEQUENCE public.customer_benchmark_captures_id_seq TO atlas_api_runtime';
+                EXECUTE 'DROP POLICY IF EXISTS customer_benchmark_captures_runtime_select ON public.customer_benchmark_captures';
+                EXECUTE 'DROP POLICY IF EXISTS customer_benchmark_captures_runtime_insert ON public.customer_benchmark_captures';
+                EXECUTE 'DROP POLICY IF EXISTS customer_benchmark_captures_runtime_delete ON public.customer_benchmark_captures';
+                EXECUTE 'CREATE POLICY customer_benchmark_captures_runtime_select ON public.customer_benchmark_captures FOR SELECT TO atlas_api_runtime USING (true)';
+                EXECUTE 'CREATE POLICY customer_benchmark_captures_runtime_insert ON public.customer_benchmark_captures FOR INSERT TO atlas_api_runtime WITH CHECK (true)';
+                EXECUTE 'CREATE POLICY customer_benchmark_captures_runtime_delete ON public.customer_benchmark_captures FOR DELETE TO atlas_api_runtime USING (true)';
             END IF;
         END
         $atlas_benchmark_runtime_acl$;
