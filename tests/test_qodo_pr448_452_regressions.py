@@ -23,7 +23,8 @@ def test_customer_profile_backfill_encrypts_auth_pii_and_checks_legacy_identity(
     assert "profile.email = email" in block
     assert "profile.display_name = name" in block
     assert "PENDING_IDENTITY_REVIEW" in block
-    assert "needs_auth_identity = profile is None or not str(profile.email or" in block
+    assert "jwt_email_unconfirmed = not bool(claims.get(\"email_confirmed_at\"))" in block
+    assert "or jwt_email_unconfirmed" in block
     assert "await _has_unmapped_legacy_customer_profile(db, uid)" in block
     assert "casefold()" in block
 
@@ -330,8 +331,8 @@ def test_customer_identity_backfill_avoids_name_only_auth_and_persists_review_qu
         source.index("async def get_customer(")
     ]
     assert "not str(profile.display_name or" not in customer
-    assert "needs_auth_identity = profile is None or not str(profile.email or" in customer
-    assert "needs_auth_identity = profile is None or not str(profile.email or \"\").strip()" in customer
+    assert "jwt_email_unconfirmed = not bool(claims.get(\"email_confirmed_at\"))" in customer
+    assert "or jwt_email_unconfirmed" in customer
     assert "await _quarantine_customer_identity_review(profile.id)" in customer
     assert "await db.commit()" not in customer
     assert 'profile.status = "PENDING_IDENTITY_REVIEW"' in quarantine
