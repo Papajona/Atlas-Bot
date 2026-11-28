@@ -306,8 +306,10 @@ def test_existing_profile_auth_backfill_never_persists_unconfirmed_email():
     ]
     auth_helper = source[source.index("async def _customer_auth_pii"):source.index("async def get_customer(")]
     assert 'confirmed = bool(user.get("email_confirmed_at"))' in auth_helper
-    assert 'logger.info("customer_auth_pii_backfill_unconfirmed' in block
     assert "auth_email, auth_name, confirmed = await _customer_auth_pii(uid, authorization)" in block
+    assert "if not confirmed or not auth_email" in block
+    assert "or auth_email_mismatch" in block
+    assert "if not profile.email and email and not identity_review_required" in block
 
 
 def test_same_direction_position_additions_have_a_defined_zero_close_quantity():
