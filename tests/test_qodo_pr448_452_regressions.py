@@ -130,9 +130,11 @@ def test_risk_dashboard_uses_bounded_recent_trade_candidates_in_both_transports(
     assert "LIMIT 25100" in compiled
     assert compiled.index("LIMIT 25100") < compiled.index("GROUP BY recent_closed_candidates.trade_id")
     assert "ORDER BY strategy_outcomes.created_at DESC, strategy_outcomes.id DESC" in compiled
-    assert "func.row_number().over(" in helper
-    assert "ranked_fills.c.fill_rank <= _RISK_OUTCOME_MAX_FILL_ROWS_PER_TRADE + 1" in helper
-    assert "incomplete_trade_ids" in helper
+    assert "row_number" not in helper.lower()
+    assert "StrategyOutcome.sequence.desc()" in helper
+    assert ".limit(_RISK_OUTCOME_MAX_FILL_ROWS_PER_TRADE + 1)" in helper
+    assert "len(fills) > _RISK_OUTCOME_MAX_FILL_ROWS_PER_TRADE" in helper
+    assert "incomplete_trade_ids.add(trade_id)" in helper
     assert "ratio_sample_incomplete_trades" in source
 
 
