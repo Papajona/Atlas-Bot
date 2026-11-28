@@ -3622,7 +3622,32 @@ async def _supabase_request(path: str, payload: dict | None = None, method: str 
 _WITHDRAWAL_AUTH_EMAIL_CACHE: dict[str, tuple[float, str, str]] = {}
 _WITHDRAWAL_AUTH_EMAIL_CACHE_TTL_SECONDS = 300.0
 _WITHDRAWAL_AUTH_LOOKUP_MAX_PER_REQUEST = 50
-_WITHDRAWAL_AUTH_LOOKUP_DEADLINE_SECONDS = 12.0
+_WITHDRAWAL_AUTH_LOOKUP_PER_ID_TIMEOUT_SECONDS = 2.0
+
+
+async def _resolve_withdrawal_auth_emails_bounded(
+    auth_user_ids: list[str],
+) -> dict[str, tuple[str, str]]:
+    """Resolve each Auth email independently so one slow user cannot hide others."""
+    if not auth_user_ids or not settings.supabase_auth_admin_key:
+        return {}
+    semaphore = asyncio.Semaphore(8)
+
+    async def lookup_one(auth_user_id: str):
+        async with semaphore:
+            try:
+                result = await asyncio.wait_for(
+                    _resolve_withdrawal_auth_email(auth_user_id),
+                    timeout=_WITHDRAWAL_AUTH_LOOKUP_PER_ID_TIMEOUT_SECONDS,
+                )
+            except asyncio.TimeoutError:
+                return auth_user_id, ("", "AUTH_LOOKUP_TIMEOUT")
+            except Exception:
+                logger.warning("withdrawal_auth_email_lookup_failed")
+                return auth_user_id, ("", "AUTH_LOOKUP_UNAVAILABLE")
+            return auth_user_id, result
+
+    return dict(await asyncio.gather(*(lookup_one(value) for value in auth_user_ids)))
 
 
 def _cached_withdrawal_auth_email(auth_user_id: str):
@@ -8563,24 +8588,12 @@ async def list_withdrawals(status: str = "PENDING", x_admin_token: str | None = 
     pending_ids = lookup_candidates[:_WITHDRAWAL_AUTH_LOOKUP_MAX_PER_REQUEST]
     failed_ids: set[str] = set()
     if pending_ids and settings.supabase_auth_admin_key:
-        semaphore = asyncio.Semaphore(8)
-
-        async def lookup_one(auth_id: str):
-            async with semaphore:
-                return auth_id, await _resolve_withdrawal_auth_email(auth_id)
-
-        try:
-            completed = await asyncio.wait_for(
-                asyncio.gather(*(lookup_one(auth_id) for auth_id in pending_ids)),
-                timeout=_WITHDRAWAL_AUTH_LOOKUP_DEADLINE_SECONDS,
-            )
-            auth_email_results.update({auth_id: result for auth_id, result in completed})
-            failed_ids.update(
-                auth_id for auth_id, (_email, result_status) in completed
-                if result_status == "AUTH_LOOKUP_UNAVAILABLE"
-            )
-        except asyncio.TimeoutError:
-            failed_ids.update(pending_ids)
+        completed = await _resolve_withdrawal_auth_emails_bounded(pending_ids)
+        auth_email_results.update(completed)
+        failed_ids.update(
+            auth_id for auth_id, (_email, result_status) in completed.items()
+            if result_status in {"AUTH_LOOKUP_UNAVAILABLE", "AUTH_LOOKUP_TIMEOUT"}
+        )
 
     # Supabase UUIDs are canonicalized before lookup/cache. Preserve the original
     # stored reference as a result key so upper-case UUID rows still resolve.
@@ -8606,6 +8619,8 @@ async def list_withdrawals(status: str = "PENDING", x_admin_token: str | None = 
             email_status = "AUTH_LOOKUP_NOT_CONFIGURED"
         elif auth_id in deferred_ids:
             email_status = "AUTH_LOOKUP_DEFERRED"
+        elif auth_status == "AUTH_LOOKUP_TIMEOUT":
+            email_status = "AUTH_LOOKUP_TIMEOUT"
         elif auth_id in failed_ids or auth_status == "AUTH_LOOKUP_UNAVAILABLE":
             email_status = "AUTH_LOOKUP_UNAVAILABLE"
         else:
