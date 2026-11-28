@@ -3952,6 +3952,22 @@ async def _customer_auth_pii(auth_user_id: str, authorization: str | None):
     return email, name, confirmed
 
 
+async def _quarantine_customer_identity_review(profile_id: int) -> bool:
+    """Commit quarantine in an isolated transaction before the request returns 409."""
+    async with SessionLocal() as quarantine_db:
+        profile = await quarantine_db.get(
+            CustomerProfile, int(profile_id), with_for_update=True
+        )
+        if profile is None:
+            return False
+        status = str(profile.status or "").upper()
+        if status == "ACTIVE":
+            profile.status = "PENDING_IDENTITY_REVIEW"
+            await quarantine_db.commit()
+            return True
+        return status == "PENDING_IDENTITY_REVIEW"
+
+
 async def get_customer(
     authorization: str | None,
     db,
@@ -4020,8 +4036,11 @@ async def get_customer(
         and identity_review_required
         and str(profile.status or "").upper() == "ACTIVE"
     ):
+        # The request path raises 409 for non-summary routes. Persist the
+        # quarantine in a separate transaction so that exception rollback
+        # cannot leave the profile ACTIVE for background trading workers.
+        await _quarantine_customer_identity_review(profile.id)
         profile.status = "PENDING_IDENTITY_REVIEW"
-        await db.flush()
 
     if identity_review_required and not allow_identity_review_summary:
         raise HTTPException(
