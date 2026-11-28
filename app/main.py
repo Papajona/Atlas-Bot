@@ -8259,18 +8259,19 @@ async def _recent_closed_platform_trade_returns(db):
     for trade_id in selected:
         result = await db.execute(
             select(StrategyOutcome)
-            .where(
-                StrategyOutcome.trade_id == trade_id,
-                StrategyOutcome.customer_id.is_(None),
-                StrategyOutcome.lifecycle_status.in_(("CLOSED", "PARTIAL_CLOSED")),
-            )
-            .order_by(StrategyOutcome.sequence.desc(), StrategyOutcome.id.desc())
+            .where(StrategyOutcome.trade_id == trade_id)
+            .order_by(StrategyOutcome.sequence.desc())
             .limit(_RISK_OUTCOME_MAX_FILL_ROWS_PER_TRADE + 1)
         )
-        fills = list(result.scalars().all())
-        if len(fills) > _RISK_OUTCOME_MAX_FILL_ROWS_PER_TRADE:
+        raw_fills = list(result.scalars().all())
+        if len(raw_fills) > _RISK_OUTCOME_MAX_FILL_ROWS_PER_TRADE:
             incomplete_trade_ids.add(trade_id)
             continue
+        fills = [
+            row for row in raw_fills
+            if row.customer_id is None
+            and str(row.lifecycle_status or "").upper() in {"CLOSED", "PARTIAL_CLOSED"}
+        ]
         complete_fills.extend(reversed(fills))
 
     return (
