@@ -1459,6 +1459,8 @@ app.mount("/static", StaticFiles(directory=str(_APP_DIR / "static")), name="stat
 app.add_middleware(
     BodySizeLimitMiddleware,
     max_bytes=settings.max_request_body_bytes,
+    body_idle_timeout_seconds=settings.request_body_idle_timeout_seconds,
+    body_total_timeout_seconds=settings.request_body_total_timeout_seconds,
     path_prefix_limits={"/api/webhooks/": _CUSTOMER_WEBHOOK_MAX_BODY_BYTES},
 )
 app.add_middleware(TelemetryMiddleware)
