@@ -76,9 +76,9 @@ def _aggregate_completed_strategy_outcomes(outcomes):
         final.net_return_bps = float(total_net / total_notional * Decimal("10000"))
         final.return_bps = float(total_realized / total_notional * Decimal("10000"))
     else:
-        # Unknown denominators must not become artificial 0% observations in risk gates.
-        final.net_return_bps = 0.0
-        final.return_bps = 0.0
+        # Unknown denominators are unavailable evidence, not a zero-return trade.
+        final.net_return_bps = None
+        final.return_bps = None
 
     final.net_pnl = total_net
     final.realized_pnl = total_realized
@@ -95,7 +95,9 @@ def _aggregate_completed_strategy_outcomes(outcomes):
         metadata["aggregate_closing_notional"] = str(total_notional if notional_complete else Decimal("0"))
         metadata["aggregate_notional_complete"] = bool(notional_complete and total_notional > 0)
         metadata["aggregate_net_pnl"] = str(total_net)
-        metadata["aggregate_net_return_bps"] = str(final.net_return_bps)
+        metadata["aggregate_net_return_bps"] = (
+            str(final.net_return_bps) if final.net_return_bps is not None else None
+        )
         final.metadata_json = json.dumps(metadata, default=str)
     return final
 
@@ -106,7 +108,12 @@ async def _recent_completed_trade_returns(db, customer_id: int | None, limit: in
         return []
     query = (
         select(StrategyOutcome)
-        .where(StrategyOutcome.lifecycle_status == "CLOSED")
+        .where(
+            StrategyOutcome.lifecycle_status == "CLOSED",
+            StrategyOutcome.fee_basis_complete.is_(True),
+            StrategyOutcome.closing_notional > 0,
+            StrategyOutcome.net_pnl.is_not(None),
+        )
         .order_by(StrategyOutcome.created_at.desc(), StrategyOutcome.id.desc())
         .limit(max(100, limit * 20))
     )
@@ -120,9 +127,24 @@ async def _recent_completed_trade_returns(db, customer_id: int | None, limit: in
     for row in rows:
         try:
             metadata = json.loads(row.metadata_json or "{}")
-            if not isinstance(metadata, dict) or metadata.get("aggregate_notional_complete") is not True:
+            if not isinstance(metadata, dict):
                 continue
-            value = float(row.net_return_bps)
+            # New aggregates carry an explicit completeness marker. Legacy
+            # completed rows predate that JSON marker; include them only when
+            # the migration independently verified their fee and closing notional.
+            if (
+                "aggregate_notional_complete" in metadata
+                and metadata.get("aggregate_notional_complete") is not True
+            ):
+                continue
+            denominator = Decimal(str(row.closing_notional or 0))
+            net_pnl = Decimal(str(row.net_pnl))
+            if not denominator.is_finite() or denominator <= 0 or not net_pnl.is_finite():
+                continue
+            if row.net_return_bps is None:
+                value = float(net_pnl / denominator * Decimal("10000"))
+            else:
+                value = float(row.net_return_bps)
         except (TypeError, ValueError, OverflowError):
             continue
         if math.isfinite(value):
