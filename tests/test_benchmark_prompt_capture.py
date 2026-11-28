@@ -496,3 +496,14 @@ def test_benchmark_capture_and_delete_share_one_advisory_lock_and_store_no_plain
     assert "prompt_sha256" not in service
     assert "prompt_sha256" not in model
     assert "prompt_sha256" not in migration
+
+
+def test_benchmark_capture_status_get_does_not_run_global_expiry_purge():
+    source = (Path(__file__).resolve().parents[1] / "app" / "main.py").read_text(
+        encoding="utf-8"
+    )
+    start = source.index('@app.get("/api/customer/benchmark-captures")')
+    end = source.index("\\n@app.", start + 1)
+    route = source[start:end]
+    assert "purge_expired_benchmark_captures" not in route
+    assert "BenchmarkPromptCapture.expires_at > now" in route
