@@ -945,3 +945,68 @@ def test_incomplete_aggregate_zero_sentinel_is_never_a_risk_sample():
             return Result()
 
     assert asyncio.run(execution._recent_completed_trade_returns(Database(), None, 5)) == []
+
+
+def test_identity_quarantine_commits_before_denied_request_rolls_back(tmp_path, monkeypatch):
+    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+    from app.db import CustomerProfile
+
+    async def scenario():
+        engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'quarantine.db'}")
+        try:
+            async with engine.begin() as connection:
+                await connection.run_sync(CustomerProfile.__table__.create)
+            session_factory = async_sessionmaker(engine, expire_on_commit=False)
+            monkeypatch.setattr(main, "SessionLocal", session_factory)
+
+            async with session_factory() as seed_db:
+                seed_db.add(
+                    CustomerProfile(
+                        auth_user_id="legacy-quarantine-user",
+                        email="",
+                        display_name="",
+                        status="ACTIVE",
+                    )
+                )
+                await seed_db.commit()
+
+            async def claims(_authorization, *, require_aal2=True):
+                return {
+                    "sub": "legacy-quarantine-user",
+                    "email": "",
+                    "user_metadata": {},
+                }
+
+            async def confirmed_auth(_uid, _authorization):
+                return "confirmed@example.test", "Legacy User", True
+
+            async def legacy_gate(_db):
+                return True
+
+            monkeypatch.setattr(main, "customer_claims", claims)
+            monkeypatch.setattr(main, "_customer_auth_pii", confirmed_auth)
+            monkeypatch.setattr(main, "has_unmapped_legacy_customer_identity", legacy_gate)
+
+            async with session_factory() as request_db:
+                try:
+                    await main.get_customer(
+                        "Bearer token",
+                        request_db,
+                        require_aal2=False,
+                        allow_identity_review_summary=False,
+                    )
+                except main.HTTPException as exc:
+                    assert exc.status_code == 409
+                    await request_db.rollback()
+                else:
+                    raise AssertionError("legacy identity conflict did not block customer access")
+
+            async with session_factory() as verify_db:
+                stored = await verify_db.get(CustomerProfile, 1)
+                assert stored is not None
+                assert stored.status == "PENDING_IDENTITY_REVIEW"
+                assert stored.email == ""
+        finally:
+            await engine.dispose()
+
+    asyncio.run(scenario())
