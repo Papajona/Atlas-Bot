@@ -21,12 +21,15 @@ from typing import Any
 from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import Field
-from sqlalchemy import select, text
+from sqlalchemy import func, literal_column, select, text
 
 from .config import settings
 from .body_limit import BodySizeLimitMiddleware
 from .monitoring import TelemetryMiddleware
-from .db import AppState, CustomerProfile, SessionLocal, engine
+from .db import (
+    AppState, CustomerProfile, SessionLocal, engine,
+    _UUID_AUTH_REFERENCE_PATTERN, _UUID_AUTH_REFERENCE_GLOB,
+)
 from .customer_paper_api import _paper_feature_flags, build_customer_paper_router
 from .customer_paper_ledger import (
     CustomerPaperLedgerBlocked,
@@ -313,23 +316,21 @@ async def _has_unmapped_legacy_customer_profile(db, auth_user_id: str) -> bool:
     bind = bind_getter() if callable(bind_getter) else getattr(db, "bind", None)
     dialect = getattr(getattr(bind, "dialect", None), "name", "")
     if dialect == "postgresql":
-        uuid_pattern = r"^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$"
+        # Match the partial-index predicate byte-for-byte and inline the constant;
+        # a bound regex parameter prevents PostgreSQL from proving the index predicate.
         statement = select(CustomerProfile.id).where(
             CustomerProfile.auth_user_id != auth_user_id,
-            CustomerProfile.auth_user_id.op("!~*")(uuid_pattern),
+            CustomerProfile.auth_user_id.op("!~*")(
+                literal_column(f"'{_UUID_AUTH_REFERENCE_PATTERN}'")
+            ),
         ).limit(1)
         return (await db.execute(statement)).scalar_one_or_none() is not None
     if dialect == "sqlite":
-        uuid_glob = (
-            "[0-9a-fA-F]" * 8 + "-"
-            + "[0-9a-fA-F]" * 4 + "-"
-            + "[0-9a-fA-F]" * 4 + "-"
-            + "[0-9a-fA-F]" * 4 + "-"
-            + "[0-9a-fA-F]" * 12
-        )
         statement = select(CustomerProfile.id).where(
             CustomerProfile.auth_user_id != auth_user_id,
-            ~CustomerProfile.auth_user_id.op("GLOB")(uuid_glob),
+            func.lower(CustomerProfile.auth_user_id).op("NOT GLOB")(
+                literal_column(f"'{_UUID_AUTH_REFERENCE_GLOB}'")
+            ),
         ).limit(1)
         return (await db.execute(statement)).scalar_one_or_none() is not None
     # Unknown dialects retain a conservative compatibility path.
