@@ -362,7 +362,7 @@ RECOVERY_INSTRUCTION_PHRASES = (
 def _is_bip39_wordlist_phrase(value: str) -> bool:
     """Detect full-length phrases from supported BIP-39 wordlists, even with a bad checksum."""
     candidate = unicodedata.normalize("NFKD", value).replace("\u3000", " ")
-    candidate = re.sub(r"\\\\[rn]", " ", candidate)
+    candidate = re.sub(r"\\[rn]", " ", candidate)
     words = candidate.split()
     if len(words) not in BIP39_WORD_COUNTS:
         return False
