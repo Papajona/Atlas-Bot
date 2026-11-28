@@ -763,3 +763,98 @@ def test_withdrawal_auth_email_lookups_timeout_independently(monkeypatch):
 
     assert results["fast-user"] == ("fast-user@example.test", "AUTH_EMAIL_CONFIRMED")
     assert results["slow-user"] == ("", "AUTH_LOOKUP_TIMEOUT")
+
+
+def test_existing_profile_with_unconfirmed_auth_email_is_denied(monkeypatch):
+    profile = SimpleNamespace(
+        id=902,
+        auth_user_id="existing-customer",
+        email="stored@example.test",
+        display_name="Existing Customer",
+        status="ACTIVE",
+    )
+
+    class Result:
+        def scalar_one_or_none(self):
+            return profile
+
+    class Database:
+        async def execute(self, _statement):
+            return Result()
+
+        async def flush(self):
+            return None
+
+    async def claims(_authorization, *, require_aal2=True):
+        return {
+            "sub": "existing-customer",
+            "email": "stored@example.test",
+            "user_metadata": {},
+        }
+
+    async def unconfirmed_auth(_uid, _authorization):
+        return "", "", False
+
+    monkeypatch.setattr(main, "customer_claims", claims)
+    monkeypatch.setattr(main, "_customer_auth_pii", unconfirmed_auth)
+
+    try:
+        asyncio.run(
+            main.get_customer(
+                "Bearer token",
+                Database(),
+                require_aal2=False,
+            )
+        )
+    except main.HTTPException as exc:
+        assert exc.status_code == 403
+    else:
+        raise AssertionError("existing profile with unconfirmed Auth email was accepted")
+
+
+def test_identity_review_summary_keeps_profile_quarantined_and_email_transient(monkeypatch):
+    profile = SimpleNamespace(
+        id=903,
+        auth_user_id="legacy-customer",
+        email="",
+        display_name="Legacy Customer",
+        status="ACTIVE",
+    )
+
+    class Result:
+        def scalar_one_or_none(self):
+            return profile
+
+    class Database:
+        async def execute(self, _statement):
+            return Result()
+
+        async def flush(self):
+            return None
+
+    async def claims(_authorization, *, require_aal2=True):
+        return {"sub": "legacy-customer", "email": "", "user_metadata": {}}
+
+    async def confirmed_auth(_uid, _authorization):
+        return "confirmed@example.test", "Legacy Customer", True
+
+    async def legacy_conflict(_db):
+        return True
+
+    monkeypatch.setattr(main, "customer_claims", claims)
+    monkeypatch.setattr(main, "_customer_auth_pii", confirmed_auth)
+    monkeypatch.setattr(main, "has_unmapped_legacy_customer_identity", legacy_conflict)
+
+    returned, _claims = asyncio.run(
+        main.get_customer(
+            "Bearer token",
+            Database(),
+            require_aal2=False,
+            allow_identity_review_summary=True,
+        )
+    )
+
+    assert returned is profile
+    assert profile.status == "PENDING_IDENTITY_REVIEW"
+    assert profile.email == ""
+    assert profile.auth_identity_email == "confirmed@example.test"
