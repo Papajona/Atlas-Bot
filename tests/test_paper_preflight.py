@@ -17,6 +17,7 @@ _SPEC.loader.exec_module(pf)
 def _settings(**over):
     base = dict(
         environment="development", paper_trading=True, broker_sandbox=True, secret_key="",
+        database_url="postgresql+asyncpg://u:p@primary.example:5432/postgres",
         live_trading_enabled=False, customer_live_trading_enabled=False, payout_live_enabled=False,
         usdt_tron_enabled=False, usdt_tron_sweep_enabled=False, deriv_live_enabled=False,
         forex_live_enabled=False, binance_arbitrage_live_enabled=False,
@@ -174,3 +175,27 @@ def test_disabled_readyz_enforcement_warns_outside_development():
 def test_database_migration_and_fencing_checks_normalize_plain_postgresql_url():
     source = (ROOT / "scripts" / "paper_preflight.py").read_text(encoding="utf-8")
     assert source.count("create_async_engine(_async_engine_url(url))") == 2
+
+
+def test_customer_paper_shared_database_requires_explicit_flag_and_totp():
+    primary = "postgresql+asyncpg://u:p@primary.example:5432/postgres"
+    same_target_without_flag = _run(
+        _settings(
+            customer_paper_ledger_enabled=True,
+            customer_paper_database_url=primary,
+            customer_paper_shared_database_enabled=False,
+        )
+    )
+    assert _status(same_target_without_flag, "customer_paper_ledger") == [pf.FAIL]
+
+    same_target_with_flag = _run(
+        _settings(
+            customer_paper_ledger_enabled=True,
+            customer_paper_database_url=primary,
+            customer_paper_shared_database_enabled=True,
+        )
+    )
+    assert _status(same_target_with_flag, "customer_paper_ledger") == [pf.PASS]
+
+    totp_disabled = _run(_settings(customer_totp_required=False))
+    assert _status(totp_disabled, "customer_totp") == [pf.FAIL]
