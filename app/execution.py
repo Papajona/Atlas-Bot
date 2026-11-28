@@ -76,9 +76,10 @@ def _aggregate_completed_strategy_outcomes(outcomes):
         final.net_return_bps = float(total_net / total_notional * Decimal("10000"))
         final.return_bps = float(total_realized / total_notional * Decimal("10000"))
     else:
-        # Unknown denominators are unavailable evidence, not a zero-return trade.
-        final.net_return_bps = None
-        final.return_bps = None
+        # The deployed StrategyOutcome columns are NOT NULL. Keep a neutral storage
+        # sentinel but mark the aggregate incomplete so no risk consumer can use it.
+        final.net_return_bps = 0.0
+        final.return_bps = 0.0
 
     final.net_pnl = total_net
     final.realized_pnl = total_realized
@@ -91,66 +92,94 @@ def _aggregate_completed_strategy_outcomes(outcomes):
     except (TypeError, ValueError):
         metadata = {}
     if isinstance(metadata, dict):
+        fee_basis_complete = all(
+            Decimal(str(row.fee or 0)).is_finite()
+            and Decimal(str(row.net_pnl or 0)).is_finite()
+            for row in rows
+        )
+        aggregate_complete = bool(notional_complete and total_notional > 0 and fee_basis_complete)
         metadata["aggregate_fill_count"] = len(rows)
         metadata["aggregate_closing_notional"] = str(total_notional if notional_complete else Decimal("0"))
         metadata["aggregate_notional_complete"] = bool(notional_complete and total_notional > 0)
+        metadata["aggregate_fee_basis_complete"] = bool(fee_basis_complete)
         metadata["aggregate_net_pnl"] = str(total_net)
         metadata["aggregate_net_return_bps"] = (
-            str(final.net_return_bps) if final.net_return_bps is not None else None
+            str(final.net_return_bps) if aggregate_complete else None
         )
         final.metadata_json = json.dumps(metadata, default=str)
     return final
 
 
 async def _recent_completed_trade_returns(db, customer_id: int | None, limit: int) -> list[float]:
-    """Return one validated aggregate per completed position, never one sample per fill."""
+    """Return only completed outcomes with persisted notional and fee evidence."""
     if limit <= 0:
         return []
     query = (
         select(StrategyOutcome)
-        .where(
-            StrategyOutcome.lifecycle_status == "CLOSED",
-            StrategyOutcome.fee_basis_complete.is_(True),
-            StrategyOutcome.closing_notional > 0,
-            StrategyOutcome.net_pnl.is_not(None),
-        )
+        .where(StrategyOutcome.lifecycle_status == "CLOSED")
         .order_by(StrategyOutcome.created_at.desc(), StrategyOutcome.id.desc())
         .limit(max(100, limit * 20))
     )
-    query = (
-        query.where(StrategyOutcome.customer_id == customer_id)
-        if customer_id is not None
-        else query.where(StrategyOutcome.customer_id.is_(None))
-    )
+    if customer_id is None:
+        query = query.where(StrategyOutcome.customer_id.is_(None))
+    else:
+        query = query.where(StrategyOutcome.customer_id == customer_id)
+
     rows = (await db.execute(query)).scalars().all()
     returns: list[float] = []
+    seen_trade_ids: set[int] = set()
     for row in rows:
+        trade_id = getattr(row, "trade_id", None)
+        if trade_id is not None and int(trade_id) in seen_trade_ids:
+            continue
         try:
             metadata = json.loads(row.metadata_json or "{}")
-            if not isinstance(metadata, dict):
-                continue
-            # New aggregates carry an explicit completeness marker. Legacy
-            # completed rows predate that JSON marker; include them only when
-            # the migration independently verified their fee and closing notional.
-            if (
-                "aggregate_notional_complete" in metadata
-                and metadata.get("aggregate_notional_complete") is not True
-            ):
-                continue
-            denominator = Decimal(str(row.closing_notional or 0))
-            net_pnl = Decimal(str(row.net_pnl))
-            if not denominator.is_finite() or denominator <= 0 or not net_pnl.is_finite():
-                continue
-            if row.net_return_bps is None:
-                value = float(net_pnl / denominator * Decimal("10000"))
-            else:
-                value = float(row.net_return_bps)
-        except (TypeError, ValueError, OverflowError):
+        except (TypeError, ValueError):
             continue
-        if math.isfinite(value):
-            returns.append(value)
-            if len(returns) >= limit:
-                break
+        if not isinstance(metadata, dict):
+            continue
+        if metadata.get("aggregate_notional_complete") is False:
+            continue
+        if metadata.get("aggregate_fee_basis_complete") is False:
+            continue
+        if metadata.get("fee_basis_complete") is False:
+            continue
+
+        notional_raw = (
+            metadata.get("aggregate_closing_notional")
+            if "aggregate_notional_complete" in metadata
+            else metadata.get("closing_notional")
+        )
+        if notional_raw in (None, ""):
+            notional_raw = metadata.get("closing_notional")
+        try:
+            notional = Decimal(str(notional_raw))
+            fee = Decimal(str(row.fee or 0))
+            net_pnl = Decimal(str(row.net_pnl or 0))
+        except (InvalidOperation, TypeError, ValueError):
+            continue
+        if (
+            notional <= 0
+            or notional.is_nan()
+            or notional.is_infinite()
+            or fee.is_nan()
+            or fee.is_infinite()
+            or net_pnl.is_nan()
+            or net_pnl.is_infinite()
+        ):
+            continue
+
+        try:
+            value = float(row.net_return_bps)
+        except (TypeError, ValueError):
+            value = float(net_pnl / notional * Decimal("10000"))
+        if not math.isfinite(value):
+            continue
+        returns.append(value)
+        if trade_id is not None:
+            seen_trade_ids.add(int(trade_id))
+        if len(returns) >= limit:
+            break
     return returns
 
 
