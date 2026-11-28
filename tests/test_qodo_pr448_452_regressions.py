@@ -412,6 +412,8 @@ def test_completed_trade_risk_window_uses_aggregate_rows_not_partial_fills():
     summary = SimpleNamespace(
         id=2, trade_id=10, lifecycle_status="CLOSED",
         created_at=None, net_return_bps=-20.0,
+        net_pnl=Decimal("-2.0"), closing_notional=Decimal("1000"),
+        fee_basis_complete=True,
         metadata_json=json.dumps({
             "aggregate_notional_complete": True,
             "aggregate_net_return_bps": "-20.0",
@@ -420,6 +422,8 @@ def test_completed_trade_risk_window_uses_aggregate_rows_not_partial_fills():
     partial = SimpleNamespace(
         id=1, trade_id=10, lifecycle_status="PARTIAL_CLOSED",
         created_at=None, net_return_bps=-1000.0,
+        net_pnl=Decimal("-10"), closing_notional=Decimal("100"),
+        fee_basis_complete=False,
         metadata_json=json.dumps({"closing_notional": "100"}),
     )
 
@@ -638,3 +642,54 @@ def test_aggregate_trade_return_rejects_non_finite_notional_and_pnl():
     assert main._aggregate_closed_outcome_fills([
         historical_outcome(net_pnl="2.5")
     ]) == [(0.025, close_time)]
+
+
+def test_verified_legacy_completed_trade_without_aggregate_marker_enters_risk_window():
+    legacy = SimpleNamespace(
+        id=7,
+        trade_id=77,
+        lifecycle_status="CLOSED",
+        created_at=None,
+        net_return_bps=None,
+        net_pnl=Decimal("-5"),
+        closing_notional=Decimal("250"),
+        fee_basis_complete=True,
+        metadata_json="{}",
+    )
+
+    class Scalars:
+        def all(self):
+            return [legacy]
+
+    class Result:
+        def scalars(self):
+            return Scalars()
+
+    class Database:
+        async def execute(self, _statement):
+            return Result()
+
+    returns = asyncio.run(execution._recent_completed_trade_returns(Database(), None, 5))
+    assert returns == [-200.0]
+
+
+def test_incomplete_aggregate_has_no_numeric_return_sample():
+    first = SimpleNamespace(
+        id=1, sequence=1, lifecycle_status="OPEN",
+        realized_pnl=Decimal("1"), net_pnl=Decimal("0.8"), fee=Decimal("0.2"),
+        closing_notional=Decimal("100"), metadata_json=json.dumps({"closing_notional": "100"}),
+    )
+    final = SimpleNamespace(
+        id=2, sequence=2, lifecycle_status="OPEN",
+        realized_pnl=Decimal("1"), net_pnl=Decimal("0.8"), fee=Decimal("0.2"),
+        closing_notional=Decimal("0"), metadata_json=json.dumps({"closing_notional": "0"}),
+    )
+
+    aggregate = execution._aggregate_completed_strategy_outcomes([first, final])
+
+    assert aggregate is final
+    assert final.net_return_bps is None
+    assert final.return_bps is None
+    metadata = json.loads(final.metadata_json)
+    assert metadata["aggregate_notional_complete"] is False
+    assert metadata["aggregate_net_return_bps"] is None
