@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+from pathlib import Path
 from decimal import Decimal
 from types import SimpleNamespace
 
@@ -1210,3 +1211,35 @@ def test_paper_portfolio_equity_snapshot_failure_is_best_effort(monkeypatch, cap
     )
     assert recorded is False
     assert "returning portfolio without a new history point" in caplog.text
+
+
+def test_paper_staging_legacy_identity_predicates_match_partial_indexes():
+    from sqlalchemy.dialects import postgresql, sqlite
+
+    from app.db import _UUID_AUTH_REFERENCE_GLOB, _UUID_AUTH_REFERENCE_PATTERN
+
+    source = Path(paper_staging.__file__).read_text(encoding="utf-8")
+    assert "_UUID_AUTH_REFERENCE_PATTERN" in source
+    assert "_UUID_AUTH_REFERENCE_GLOB" in source
+    assert "literal_column(f\"'{_UUID_AUTH_REFERENCE_PATTERN}'\")" in source
+    assert "literal_column(f\"'{_UUID_AUTH_REFERENCE_GLOB}'\")" in source
+
+    postgres_sql = (
+        paper_staging.select(paper_staging.CustomerProfile.id).where(
+            paper_staging.CustomerProfile.auth_user_id.op("!~*")(
+                paper_staging.literal_column(f"'{_UUID_AUTH_REFERENCE_PATTERN}'")
+            )
+        ).compile(dialect=postgresql.dialect())
+    )
+    sqlite_sql = (
+        paper_staging.select(paper_staging.CustomerProfile.id).where(
+            paper_staging.func.lower(paper_staging.CustomerProfile.auth_user_id).op("NOT GLOB")(
+                paper_staging.literal_column(f"'{_UUID_AUTH_REFERENCE_GLOB}'")
+            )
+        ).compile(dialect=sqlite.dialect())
+    )
+
+    assert _UUID_AUTH_REFERENCE_PATTERN in str(postgres_sql)
+    assert _UUID_AUTH_REFERENCE_PATTERN not in postgres_sql.params.values()
+    assert _UUID_AUTH_REFERENCE_GLOB in str(sqlite_sql)
+    assert _UUID_AUTH_REFERENCE_GLOB not in sqlite_sql.params.values()
