@@ -3803,7 +3803,12 @@ async def reconcile_customer_live_orders(exchanges: list[str] | None = None) -> 
         query = select(Trade).where(
             Trade.customer_id.is_not(None),
             or_(
+                or_(
                 Trade.status.in_(["PENDING", "OPEN", "PARTIAL", "UNKNOWN"]),
+                # A terminal fill can still carry a withheld fee; keep polling it
+                # until the broker supplies an authoritative fee.
+                Trade.fee_reconciliation_pending.is_(True),
+            ),
                 Trade.fee_reconciliation_pending.is_(True),
             ),
             Trade.exchange.in_(list(requested)),
