@@ -141,12 +141,12 @@ def test_live_money_runtime_normalizer_wiring_passes_secret_only_over_stdin():
         env_invocations = temp / "env-invocations.log"
         fake_env = bin_dir / "env"
         fake_env.write_text(
-            "#!/bin/sh\\n"
-            'printf "%s\\n" "$*" >> "$ATLAS_TEST_ENV_ARGV_LOG"\\n'
-            'if [ "${DATABASE_URL+x}" = "x" ]; then printf "DATABASE_URL leaked to env launcher\\n" >> "$ATLAS_TEST_ARGV_LOG"; fi\\n'
-            'if [ "$1" != "-u" ] || [ "$2" != "DATABASE_URL" ]; then exit 3; fi\\n'
-            "shift 2\\n"
-            'exec "$@"\\n',
+            "#!/bin/sh\n"
+            'printf "%s\n" "$*" >> "$ATLAS_TEST_ENV_ARGV_LOG"\n'
+            'if [ "${DATABASE_URL+x}" = "x" ]; then printf "DATABASE_URL leaked to env launcher\n" >> "$ATLAS_TEST_ARGV_LOG"; fi\n'
+            'if [ "$1" != "-u" ] || [ "$2" != "DATABASE_URL" ]; then exit 3; fi\n'
+            "shift 2\n"
+            'exec "$@"\n',
             encoding="utf-8",
         )
         fake_env.chmod(0o755)
