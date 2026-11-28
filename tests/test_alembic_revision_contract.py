@@ -472,3 +472,14 @@ def test_0069_adds_append_only_equity_history_and_owner_scoped_display_preferenc
     assert "'customer_equity_snapshots','customer_workspace_preferences'" in provisioner
     assert "GRANT SELECT, INSERT ON TABLE public.customer_equity_snapshots TO atlas_api_runtime" in provisioner
     assert "GRANT SELECT, INSERT, UPDATE ON TABLE public.customer_workspace_preferences TO atlas_api_runtime" in provisioner
+
+
+def test_0060_downgrade_preserves_model_metadata_indexes():
+    migration = (
+        ROOT / "alembic" / "versions" / "0060_customer_identity_unmapped_index.py"
+    ).read_text(encoding="utf-8")
+    downgrade = migration.split("def downgrade()", 1)[1]
+    assert "op.drop_index" not in downgrade
+    model = (ROOT / "app" / "db.py").read_text(encoding="utf-8")
+    assert "ix_customer_profiles_unmapped_auth_user_id" in model
+    assert "ix_strategy_outcome_platform_closed_trade_time" in model
