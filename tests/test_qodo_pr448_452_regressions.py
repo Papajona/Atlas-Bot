@@ -693,3 +693,14 @@ def test_incomplete_aggregate_has_no_numeric_return_sample():
     metadata = json.loads(final.metadata_json)
     assert metadata["aggregate_notional_complete"] is False
     assert metadata["aggregate_net_return_bps"] is None
+
+
+def test_withdrawal_dashboard_renders_customer_email_status():
+    ui = (
+        Path(__file__).resolve().parents[1]
+        / "app"
+        / "static"
+        / "admin-dashboard.js"
+    ).read_text(encoding="utf-8")
+    assert "Email status:" in ui
+    assert "esc(x.customer_email_status||'UNKNOWN')" in ui
