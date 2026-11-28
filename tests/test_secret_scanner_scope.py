@@ -1557,3 +1557,67 @@ def test_secret_scanner_detects_private_key_after_regex_slashes_in_js_template_i
         "template-regex-private-key.js:1: seed/private-key assignment" in item
         for item in findings
     )
+
+
+def test_secret_scanner_detects_embedded_recovery_phrase_in_env_local(
+    tmp_path, monkeypatch
+):
+    phrase = " ".join(["abandon"] * 11 + ["about"])
+    (tmp_path / ".env.local").write_text(
+        'WALLET_CONFIG="mnemonic: ' + phrase + '"\\n',
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(check_no_secrets, "ROOT", tmp_path)
+
+    findings = check_no_secrets.scan()
+
+    assert any(
+        ".env.local:1: seed/private-key assignment" in item
+        for item in findings
+    )
+
+
+def test_secret_scanner_detects_multiline_string_raw_tagged_recovery_template(
+    tmp_path, monkeypatch
+):
+    mnemonic_key = "mne" + "monic"
+    phrase = " ".join(["abandon"] * 11 + ["about"])
+    source = (
+        "const wallet = {\\n"
+        "  " + mnemonic_key + ": String.raw" + chr(96) + "\\n"
+        + phrase
+        + "\\n  " + chr(96) + ",\\n"
+        "};\\n"
+    )
+    (tmp_path / "tagged-wallet.ts").write_text(source, encoding="utf-8")
+    monkeypatch.setattr(check_no_secrets, "ROOT", tmp_path)
+
+    findings = check_no_secrets.scan()
+
+    assert any(
+        "tagged-wallet.ts:2: seed/private-key assignment" in item
+        for item in findings
+    )
+
+
+def test_secret_scanner_captures_hyphenated_assignment_prefixes(
+    tmp_path, monkeypatch
+):
+    key = "API" + "_KEY"
+    value = "0123456789abcdef" * 2
+    assignment = "SERVICE-ACCOUNT-" + key + "=" + value
+    match = check_no_secrets.ASSIGNMENT.search(assignment)
+    assert match is not None
+    assert match.group("key") == assignment.split("=", 1)[0]
+
+    (tmp_path / "prefixed-api-key.env").write_text(
+        assignment + "\\n", encoding="utf-8"
+    )
+    monkeypatch.setattr(check_no_secrets, "ROOT", tmp_path)
+
+    findings = check_no_secrets.scan()
+
+    assert any(
+        "prefixed-api-key.env:1: credential-like assignment" in item
+        for item in findings
+    )
