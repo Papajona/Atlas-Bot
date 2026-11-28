@@ -506,4 +506,5 @@ def test_benchmark_capture_status_get_does_not_run_global_expiry_purge():
     end = source.index("\\n@app.", start + 1)
     route = source[start:end]
     assert "purge_expired_benchmark_captures" not in route
+    assert '"can_delete"' not in route
     assert "BenchmarkPromptCapture.expires_at > now" in route
