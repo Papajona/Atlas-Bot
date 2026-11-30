@@ -256,11 +256,13 @@ def test_secret_scanner_detects_markdown_formatted_recovery_labels_and_values(
 def test_secret_scanner_allows_normal_camel_case_helper_calls_and_flags_long_tokens(
     tmp_path, monkeypatch
 ):
+    lowercase_token = "abcdefghijkl" + "mnopqrst"
+    mixed_case_token = "aB8cD9eF0gH1i" + "J2kL3mN4"
     source = (
         "token = generateCustomerTokenValue(customer)\n"
         "api_key = resolveSigningCredential(environment)\n"
-        "password = abcdefghijklmnopqrst(rotation)\n"
-        "api_key = aB8cD9eF0gH1iJ2kL3mN4(rotation)\n"
+        "password = " + lowercase_token + "(rotation)\n"
+        "api_key = " + mixed_case_token + "(rotation)\n"
     )
     (tmp_path / "helper-calls.py").write_text(source, encoding="utf-8")
     monkeypatch.setattr(check_no_secrets, "ROOT", tmp_path)
