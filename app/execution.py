@@ -103,8 +103,12 @@ def _aggregate_completed_strategy_outcomes(outcomes):
     # A missing fill notional makes the total return unknowable. Keep the
     # completed trade for audit, but exclude it from return-ratio samples.
     notional_complete = all(
-        Decimal(str(row.closing_notional or 0)) > 0
-        and Decimal(str(getattr(row, "closing_quantity", 0) or 0)) > 0
+        (
+            (notional := Decimal(str(row.closing_notional or 0))).is_finite()
+            and notional > 0
+            and (quantity := Decimal(str(getattr(row, "closing_quantity", 0) or 0))).is_finite()
+            and quantity > 0
+        )
         for row in rows
     )
     # Preserve the final row actual fill quantity: fee reconciliation uses
@@ -125,9 +129,13 @@ def _aggregate_completed_strategy_outcomes(outcomes):
     final.net_pnl = total_net_pnl
     final.realized_pnl = total_realized_pnl
     final.fee = total_fee
-    final.fee_basis_complete = bool(
-        all(bool(getattr(row, "fee_basis_complete", False)) for row in rows)
-    )
+    final.fee_basis_complete = bool(all(
+        bool(getattr(row, "fee_basis_complete", False))
+        and Decimal(str(row.fee or 0)).is_finite()
+        and Decimal(str(row.net_pnl or 0)).is_finite()
+        and Decimal(str(row.realized_pnl or 0)).is_finite()
+        for row in rows
+    ))
     for row in rows[:-1]:
         row.lifecycle_status = "PARTIAL_CLOSED"
     final.lifecycle_status = "CLOSED"
