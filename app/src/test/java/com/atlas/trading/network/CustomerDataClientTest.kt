@@ -269,7 +269,7 @@ class CustomerDataClientTest {
 
     @Test
     fun mobilePaperOrderActionsUseOnlyAuthenticatedVirtualCustomerEndpoints() = runBlocking {
-        val orderJson = """{"client_order_id":"android-paper-test","symbol":"BTC/USDT","side":"BUY","status":"SUBMITTED","order_type":"LIMIT","quantity":"0.001","filled_quantity":"0","remaining_quantity":"0.001","average_fill_price":null}"""
+        val orderJson = """{"client_order_id":"android-paper-test","symbol":"BTC/USDT","side":"BUY","status":"SUBMITTED","order_type":"LIMIT","quantity":"0.001","filled_quantity":"0","remaining_quantity":"0.001","limit_price":"65000","average_fill_price":null}"""
         val server = MockWebServer()
         server.enqueue(MockResponse().setResponseCode(200).setBody(
             """{"status":"SUBMITTED","virtual_only":true,"fill_note":"Fills require a later completed bar.","order":$orderJson}"""
@@ -296,6 +296,8 @@ class CustomerDataClientTest {
             )
             assertEquals("SUBMITTED", submitted.status)
             assertEquals("android-paper-test", submitted.order?.clientOrderId)
+            assertEquals("LIMIT", submitted.order?.orderType)
+            assertEquals("65000", submitted.order?.limitPrice)
             assertTrue(submitted.fillNote!!.contains("later completed bar"))
 
             val submitRequest = server.takeRequest()
@@ -313,6 +315,8 @@ class CustomerDataClientTest {
             val openOrders = client.loadOpenPaperOrders("aal2-customer-token")
             assertEquals(1, openOrders.size)
             assertEquals("SUBMITTED", openOrders.single().status)
+            assertEquals("LIMIT", openOrders.single().orderType)
+            assertEquals("65000", openOrders.single().limitPrice)
             assertEquals("/api/customer/paper/orders", server.takeRequest().path)
 
             val advanced = client.advancePaperOrder("aal2-customer-token", "android-paper-test")
@@ -366,7 +370,7 @@ class CustomerDataClientTest {
                 """{"orders":[
                     {"client_order_id":"paper-1","symbol":"BTC/USDT","side":"BUY","status":"SUBMITTED","order_type":"MARKET","quantity":"0.01","filled_quantity":"0","remaining_quantity":"0.01"},
                     {"symbol":"ETH/USDT","side":"BUY","status":"SUBMITTED"},
-                    {"client_order_id":"paper-2","symbol":"ETH/USDT","side":"SELL","status":"PARTIALLY_FILLED","order_type":"LIMIT","quantity":"0.5","filled_quantity":"0.2","remaining_quantity":"0.3","average_fill_price":"3200"}
+                    {"client_order_id":"paper-2","symbol":"ETH/USDT","side":"SELL","status":"PARTIALLY_FILLED","order_type":"LIMIT","quantity":"0.5","filled_quantity":"0.2","remaining_quantity":"0.3","limit_price":"65000","average_fill_price":"3200"}
                 ]}"""
             )
         )
@@ -376,6 +380,7 @@ class CustomerDataClientTest {
         assertEquals("paper-2", orders.last().clientOrderId)
         assertEquals("MARKET", orders.first().orderType)
         assertEquals("LIMIT", orders.last().orderType)
+        assertEquals("65000", orders.last().limitPrice)
         assertEquals("3200", orders.last().averageFillPrice)
     }
 
