@@ -42,8 +42,18 @@ def test_benchmark_submissions_can_only_be_deleted_by_the_authenticated_owner():
     start = main.index('@app.delete("/api/customer/benchmark-captures")')
     route = main[start:start + 1200]
     assert "get_customer(authorization, db, require_aal2=True)" in route
-    assert "BenchmarkPromptCapture.customer_id == profile.id" in route
-    assert "delete(BenchmarkPromptCapture)" in route
+    assert "delete_customer_benchmark_captures(" in route
+    assert 'permissions["can_select"]' in route
+    assert 'permissions["can_delete"]' in route
+    assert '"remaining": 0' in route
+    service = (ROOT / "app" / "benchmark_capture.py").read_text(encoding="utf-8")
+    delete_helper = service[
+        service.index("async def delete_customer_benchmark_captures"):
+        service.index("def contains_obvious_sensitive_text")
+    ]
+    assert "pg_advisory_xact_lock" in delete_helper
+    assert "remaining" in delete_helper
+    assert "if remaining:" in delete_helper
 
 
 def test_benchmark_capture_guard_flags_obvious_emails_and_credentials():
@@ -479,3 +489,99 @@ async def test_optional_capture_query_failure_rolls_back_savepoint_and_keeps_can
         raise primary_error.with_traceback(primary_error.__traceback__)
     if cleanup_error is not None:
         raise cleanup_error
+
+def test_customer_capture_deletion_removes_all_owned_submissions_and_preserves_other_customers(
+    tmp_path, monkeypatch
+):
+    from datetime import datetime, timedelta, timezone
+    from cryptography.fernet import Fernet
+    from sqlalchemy import func, select
+    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+    from app.benchmark_capture import delete_customer_benchmark_captures
+    from app.config import settings
+    from app.db import Base, BenchmarkPromptCapture, CustomerProfile
+
+    async def run():
+        monkeypatch.setattr(settings, "app_encryption_key", Fernet.generate_key().decode())
+        monkeypatch.setattr(settings, "app_encryption_keys_json", "")
+        monkeypatch.setattr(settings, "app_encryption_active_key_id", "v1")
+        engine = create_async_engine(
+            f"sqlite+aiosqlite:///{tmp_path / 'benchmark-delete.db'}"
+        )
+        try:
+            async with engine.begin() as connection:
+                await connection.run_sync(Base.metadata.create_all)
+            sessions = async_sessionmaker(engine, expire_on_commit=False)
+            now = datetime.now(timezone.utc)
+            async with sessions() as db:
+                owner = CustomerProfile(
+                    auth_user_id="capture-delete-owner",
+                    email="",
+                    display_name="Owner",
+                    status="ACTIVE",
+                )
+                other = CustomerProfile(
+                    auth_user_id="capture-delete-other",
+                    email="",
+                    display_name="Other",
+                    status="ACTIVE",
+                )
+                db.add_all([owner, other])
+                await db.flush()
+                owner_id, other_id = owner.id, other.id
+                rows = []
+                for index in range(3):
+                    rows.append(BenchmarkPromptCapture(
+                        customer_id=owner_id,
+                        prompt_ciphertext=f"enc:owner-prompt-{index}",
+                        native_output_ciphertext=f"enc:owner-output-{index}",
+                        consent_version="atlas-strategy-benchmark-v1",
+                        consented_at=now,
+                        asset="crypto",
+                        symbol="BTC/USDT",
+                        exchange="binance",
+                        timeframe="1h",
+                        native_ai_version="test",
+                        created_at=now,
+                        expires_at=now + timedelta(days=30),
+                    ))
+                rows.append(BenchmarkPromptCapture(
+                    customer_id=other_id,
+                    prompt_ciphertext="enc:other-prompt",
+                    native_output_ciphertext="enc:other-output",
+                    consent_version="atlas-strategy-benchmark-v1",
+                    consented_at=now,
+                    asset="crypto",
+                    symbol="ETH/USDT",
+                    exchange="binance",
+                    timeframe="1h",
+                    native_ai_version="test",
+                    created_at=now,
+                    expires_at=now + timedelta(days=30),
+                ))
+                db.add_all(rows)
+                await db.commit()
+
+            async with sessions() as db:
+                deleted = await delete_customer_benchmark_captures(
+                    db, customer_id=owner_id
+                )
+                assert deleted == 3
+                owned_remaining = int((await db.execute(
+                    select(func.count(BenchmarkPromptCapture.id)).where(
+                        BenchmarkPromptCapture.customer_id == owner_id
+                    )
+                )).scalar_one())
+                other_remaining = int((await db.execute(
+                    select(func.count(BenchmarkPromptCapture.id)).where(
+                        BenchmarkPromptCapture.customer_id == other_id
+                    )
+                )).scalar_one())
+                assert owned_remaining == 0
+                assert other_remaining == 1
+                await db.commit()
+        finally:
+            await engine.dispose()
+
+    asyncio.run(run())
