@@ -1583,12 +1583,13 @@ def test_secret_scanner_detects_multiline_string_raw_tagged_recovery_template(
     mnemonic_key = "mne" + "monic"
     phrase = " ".join(["abandon"] * 11 + ["about"])
     source = (
-        "const wallet = {\\n"
-        "  " + mnemonic_key + ": String.raw" + chr(96) + "\\n"
+        "const wallet = {\n"
+        "  " + mnemonic_key + ": String.raw" + chr(96) + "\n"
         + phrase
-        + "\\n  " + chr(96) + ",\\n"
-        "};\\n"
+        + "\n  " + chr(96) + ",\n"
+        "};\n"
     )
+    assert len(source.splitlines()) == 5
     (tmp_path / "tagged-wallet.ts").write_text(source, encoding="utf-8")
     monkeypatch.setattr(check_no_secrets, "ROOT", tmp_path)
 
