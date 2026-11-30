@@ -418,7 +418,7 @@ class CustomerDataClient(
                 symbol = value("symbol", "—"),
                 side = value("side", "—").uppercase(),
                 status = value("status", "UNKNOWN").uppercase(),
-                orderType = value("order_type", "MARKET").uppercase(),
+                orderType = value("order_type", "UNKNOWN").uppercase(),
                 quantity = value("quantity"),
                 filledQuantity = value("filled_quantity"),
                 remainingQuantity = value("remaining_quantity"),
