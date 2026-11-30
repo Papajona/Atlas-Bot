@@ -867,8 +867,15 @@ def test_late_fee_reconciliation_rebuilds_summary_and_learning_from_per_fill_evi
         asyncio.run(execution._apply_reconciled_live_fee_basis(
             Database(), corrected_trade, Decimal("1.00")
         ))
-        assert partial.fee == Decimal("1.10")
-        assert partial.net_pnl == Decimal("3.90")
+        if corrected_close_id == 200:
+            # The earlier partial fill receives the correction directly.
+            assert partial.fee == Decimal("1.10")
+            assert partial.net_pnl == Decimal("3.90")
+        else:
+            # A correction to the final close changes the aggregate summary,
+            # not the fee already attributed to the earlier partial fill.
+            assert partial.fee == Decimal("0.10")
+            assert partial.net_pnl == Decimal("4.90")
         assert summary.fee == Decimal("1.30")
         assert summary.net_pnl == Decimal("8.70")
         assert summary.net_return_bps == pytest.approx(435.0)
