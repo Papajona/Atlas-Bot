@@ -468,6 +468,7 @@ fun UserDashboardScreen(
                             WatchlistCard(
                                 selectedAssetClass = selectedAssetClass,
                                 marketQuotes = customerSnapshot?.marketQuotes.orEmpty(),
+                                marketUnavailableReason = customerSnapshot?.marketUnavailableReason,
                                 cardSurface = cardSurface,
                                 cardBorder = cardBorder,
                                 textPrimary = textPrimary,
@@ -583,6 +584,7 @@ fun UserDashboardScreen(
                             WatchlistCard(
                                 selectedAssetClass = selectedAssetClass,
                                 marketQuotes = customerSnapshot?.marketQuotes.orEmpty(),
+                                marketUnavailableReason = customerSnapshot?.marketUnavailableReason,
                                 cardSurface = cardSurface,
                                 cardBorder = cardBorder,
                                 textPrimary = textPrimary,
@@ -1808,6 +1810,7 @@ private fun QuickActionsRow(
 private fun WatchlistCard(
     selectedAssetClass: AssetClass = AssetClass.ALL,
     marketQuotes: List<CustomerDataClient.MarketQuote> = emptyList(),
+    marketUnavailableReason: String? = null,
     cardSurface: Color,
     cardBorder: Color,
     textPrimary: Color,
@@ -1829,11 +1832,19 @@ private fun WatchlistCard(
                 color = textPrimary
             )
             Spacer(modifier = Modifier.height(8.dp))
+            if (marketQuotes.isNotEmpty() && !marketUnavailableReason.isNullOrBlank()) {
+                Text(
+                    marketUnavailableReason,
+                    fontSize = 11.sp,
+                    color = redDanger
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+            }
             when (selectedAssetClass) {
                 AssetClass.FOREX -> {
                     if (marketQuotes.isEmpty()) {
                         Text(
-                            "No verified FX quotes are available. The scanner uses read-only FX market data.",
+                            marketUnavailableReason ?: "No verified FX quotes are available. The scanner uses read-only FX market data.",
                             fontSize = 12.sp,
                             color = textMuted
                         )
@@ -1851,7 +1862,7 @@ private fun WatchlistCard(
                 AssetClass.COMMODITIES -> {
                     if (marketQuotes.isEmpty()) {
                         Text(
-                            "No verified commodity quotes are available from the configured OANDA practice feed.",
+                            marketUnavailableReason ?: "No verified commodity quotes are available from the configured OANDA practice feed.",
                             fontSize = 12.sp,
                             color = textMuted
                         )
@@ -1869,7 +1880,7 @@ private fun WatchlistCard(
                 AssetClass.ALL, AssetClass.CRYPTO -> {
                     if (marketQuotes.isEmpty()) {
                         Text(
-                            if (selectedAssetClass == AssetClass.ALL) {
+                            marketUnavailableReason ?: if (selectedAssetClass == AssetClass.ALL) {
                                 "No verified quotes are currently available from the configured market feeds."
                             } else {
                                 "Crypto prices unavailable — sign in to an authorized customer account and confirm market-scanner access. No placeholder prices are shown."
