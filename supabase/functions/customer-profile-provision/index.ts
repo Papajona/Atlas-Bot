@@ -86,7 +86,9 @@ export default {
         // email/display_name deliberately omitted: Atlas EncryptedText fields
         // default to the empty string and must not receive plaintext here.
         auth_user_id: userId,
-        status: "ACTIVE",
+        // New identities remain quarantined until the API has revalidated Auth
+        // and completed its encrypted per-identity legacy comparison.
+        status: "PENDING_IDENTITY_REVIEW",
         created_at: now,
         updated_at: now,
       })
