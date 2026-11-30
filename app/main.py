@@ -4050,6 +4050,7 @@ async def get_customer(
 
     email = str(claims.get("email") or "").strip().lower()[:320]
     jwt_email_missing = not email
+    jwt_email_unconfirmed = not bool(claims.get("email_confirmed_at"))
     metadata = claims.get("user_metadata") if isinstance(claims.get("user_metadata"), dict) else {}
     name = str(metadata.get("full_name") or metadata.get("name") or "").strip()[:160]
 
@@ -4067,6 +4068,7 @@ async def get_customer(
     # Auth email; active profiles with an already-persisted email avoid this call.
     needs_auth_identity = (
         jwt_email_missing
+        or jwt_email_unconfirmed
         or profile is None
         or not str(profile.email or "").strip()
     )
