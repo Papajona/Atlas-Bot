@@ -1,6 +1,8 @@
 """Native AI veto/composer hardening. Pure-Python: no network, no app settings."""
 from datetime import datetime, timedelta, timezone
 
+import pytest
+
 from app.native_ai import (
     NativeAIError,
     NativeAIInputError,
