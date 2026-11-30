@@ -16,6 +16,12 @@ depends_on = None
 
 
 def upgrade() -> None:
+    # The downgrade intentionally retains this column, so a re-upgrade must not
+    # try to add it a second time.
+    bind = op.get_bind()
+    existing_columns = {column["name"] for column in sa.inspect(bind).get_columns("trades")}
+    if "fee_reconciliation_provenance_json" in existing_columns:
+        return
     op.add_column(
         "trades",
         sa.Column(
