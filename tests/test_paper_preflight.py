@@ -102,7 +102,13 @@ def test_ledger_enabled_needs_an_explicit_database_target_even_in_shared_mode():
     assert _status(_run(_settings(customer_paper_ledger_enabled=True)), "customer_paper_ledger") == [pf.FAIL]
     assert _status(_run(_settings(customer_paper_ledger_enabled=True, customer_paper_shared_database_enabled=True)), "customer_paper_ledger") == [pf.FAIL]
     separate = _run(_settings(customer_paper_ledger_enabled=True, customer_paper_database_url="postgresql+asyncpg://u:p@h/d"))
-    assert _status(separate, "customer_paper_ledger") == [pf.PASS]
+    assert _status(separate, "customer_paper_ledger") == [pf.FAIL]
+    separate_with_flag = _run(_settings(
+        customer_paper_ledger_enabled=True,
+        customer_paper_database_url="postgresql+asyncpg://u:p@h/d",
+        customer_paper_shared_database_enabled=True,
+    ))
+    assert _status(separate_with_flag, "customer_paper_ledger") == [pf.PASS]
     shared = _run(_settings(customer_paper_ledger_enabled=True, customer_paper_database_url="postgresql+asyncpg://u:p@h/d", customer_paper_shared_database_enabled=True))
     assert _status(shared, "customer_paper_ledger") == [pf.PASS]
 
