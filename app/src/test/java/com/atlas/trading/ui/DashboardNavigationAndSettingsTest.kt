@@ -32,6 +32,18 @@ class DashboardNavigationAndSettingsTest {
     }
 
     @Test
+    fun equityHistoryParserAcceptsPythonUtcOffsets() {
+        val utcOffset = parseEquityObservationEpochMillis("2026-11-30T09:00:00+00:00")
+        val zSuffix = parseEquityObservationEpochMillis("2026-11-30T09:00:00Z")
+        val positiveOffset = parseEquityObservationEpochMillis("2026-11-30T14:30:00+05:30")
+
+        assertEquals(java.time.Instant.parse("2026-11-30T09:00:00Z").toEpochMilli(), utcOffset)
+        assertEquals(utcOffset, zSuffix)
+        assertEquals(utcOffset, positiveOffset)
+        assertNull(parseEquityObservationEpochMillis("not-a-timestamp"))
+    }
+
+    @Test
     fun dashboardDoesNotFabricateHistoricalEquityData() {
         // Historical values must come from an authenticated customer API, never a generated demo curve.
         assertTrue(generate30DayEquityData().isEmpty())
