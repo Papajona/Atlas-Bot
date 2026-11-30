@@ -135,33 +135,16 @@ def check_settings(settings: Any, *, encryption_check=None, calibration_check=No
                 else:
                     out.append((PASS, "paper_fill_calibration", "complete (artifact/dataset hashes are verified at runtime, not here)"))
 
-    # 4. Customer paper ledger. The runtime paper API requires an explicit target URL;
-    # SHARED_DATABASE_ENABLED only permits that target to be the primary database.
+    # 4. Customer paper ledger. The runtime API independently requires the shared-database
+    # enablement gate, even when the configured target is a separate database.
     if _s(settings, "customer_paper_ledger_enabled", False):
         target_url = _text(_s(settings, "customer_paper_database_url"))
-        primary_url = _text(_s(settings, "database_url"))
         if not target_url:
             out.append((FAIL, "customer_paper_ledger", "enabled but CUSTOMER_PAPER_DATABASE_URL is empty; the shared-database flag does not replace the target URL"))
+        elif not _s(settings, "customer_paper_shared_database_enabled", False):
+            out.append((FAIL, "customer_paper_ledger", "enabled but CUSTOMER_PAPER_SHARED_DATABASE_ENABLED is false; the runtime customer paper API gate rejects access"))
         else:
-            same_database = False
-            if primary_url:
-                try:
-                    from sqlalchemy.engine import make_url
-
-                    target = make_url(target_url)
-                    primary = make_url(primary_url)
-                    same_database = (
-                        target.get_backend_name() == primary.get_backend_name()
-                        and str(target.host or "").lower() == str(primary.host or "").lower()
-                        and target.port == primary.port
-                        and str(target.database or "") == str(primary.database or "")
-                    )
-                except Exception:
-                    same_database = target_url == primary_url
-            if same_database and not _s(settings, "customer_paper_shared_database_enabled", False):
-                out.append((FAIL, "customer_paper_ledger", "target is the primary database but CUSTOMER_PAPER_SHARED_DATABASE_ENABLED is false"))
-            else:
-                out.append((PASS, "customer_paper_ledger", "enabled with an explicit database URL (role/RLS preflight runs at startup)"))
+            out.append((PASS, "customer_paper_ledger", "enabled with an explicit database URL and the runtime shared-database gate (role/RLS preflight runs at startup)"))
     else:
         out.append((INFO, "customer_paper_ledger", "disabled (default): customer paper orders are unavailable"))
     if _s(settings, "customer_totp_required", True):
