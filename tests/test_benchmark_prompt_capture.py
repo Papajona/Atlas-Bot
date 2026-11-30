@@ -367,6 +367,8 @@ def test_capture_permission_probe_failure_is_rolled_back_to_a_savepoint(monkeypa
 
     db = Database()
     monkeypatch.setattr(benchmark_capture, "encrypt_text", lambda value: "enc:" + value)
+    # The prompt fingerprint is keyed separately from ciphertext encryption.
+    monkeypatch.setattr(benchmark_capture.settings, "app_encryption_key", "synthetic-benchmark-fingerprint-key")
     result = asyncio.run(benchmark_capture.capture_strategy_prompt(
         db,
         customer_id=7,
