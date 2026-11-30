@@ -50,6 +50,23 @@ def _text(value: Any) -> str:
     return str(value or "").strip()
 
 
+def _postgres_database_identity(value: str) -> tuple[str, str, int, str]:
+    """Normalize the PostgreSQL host/port/database identity without exposing credentials."""
+    from sqlalchemy.engine import make_url
+
+    try:
+        parsed = make_url(value)
+        if parsed.get_backend_name() != "postgresql":
+            raise ValueError
+        host = str(parsed.host or "").strip().casefold()
+        database = str(parsed.database or "").strip()
+        if not host or not database:
+            raise ValueError
+        return ("postgresql", host, parsed.port or 5432, database)
+    except Exception as exc:
+        raise ValueError("database endpoint is not a valid PostgreSQL target") from exc
+
+
 def check_settings(settings: Any, *, encryption_check=None, calibration_check=None) -> list[Result]:
     """Pure configuration checks. ``settings`` is any object with the app's setting names."""
     out: list[Result] = []
@@ -139,12 +156,30 @@ def check_settings(settings: Any, *, encryption_check=None, calibration_check=No
     # enablement gate, even when the configured target is a separate database.
     if _s(settings, "customer_paper_ledger_enabled", False):
         target_url = _text(_s(settings, "customer_paper_database_url"))
-        if not target_url:
+        primary_url = _text(_s(settings, "database_url"))
+        if _s(settings, "paper_trading") is not True:
+            out.append((FAIL, "customer_paper_ledger", "customer paper ledger is enabled but PAPER_TRADING is not true"))
+        elif not target_url:
             out.append((FAIL, "customer_paper_ledger", "enabled but CUSTOMER_PAPER_DATABASE_URL is empty; the shared-database flag does not replace the target URL"))
         elif not _s(settings, "customer_paper_shared_database_enabled", False):
             out.append((FAIL, "customer_paper_ledger", "enabled but CUSTOMER_PAPER_SHARED_DATABASE_ENABLED is false; the runtime customer paper API gate rejects access"))
+        elif not primary_url:
+            out.append((FAIL, "customer_paper_ledger", "enabled but DATABASE_URL is empty; primary/paper database isolation cannot be checked"))
         else:
-            out.append((PASS, "customer_paper_ledger", "enabled with an explicit database URL and the runtime shared-database gate (role/RLS preflight runs at startup)"))
+            try:
+                same_database = (
+                    _postgres_database_identity(primary_url)
+                    == _postgres_database_identity(target_url)
+                )
+            except ValueError:
+                out.append((FAIL, "customer_paper_ledger", "primary or customer-paper database URL is not a valid PostgreSQL target"))
+            else:
+                isolation = "shared_database_schema" if same_database else "separate_database"
+                out.append((
+                    PASS,
+                    "customer_paper_ledger",
+                    f"enabled with explicit {isolation} target and the runtime shared-database gate (role/RLS preflight runs at startup)",
+                ))
     else:
         out.append((INFO, "customer_paper_ledger", "disabled (default): customer paper orders are unavailable"))
     if _s(settings, "customer_totp_required", True):
