@@ -937,6 +937,10 @@ jobs:
               END IF;
           END
           $create_supabase_migration_probe_roles$;
+          -- The control-plane role inherits the disposable migration identity's
+          -- ADMIN OPTION on the protected role. This grants it the authority to
+          -- record the intended grantor without adding a second owner-role member.
+          GRANT atlas TO supabase_admin WITH ADMIN OPTION, INHERIT TRUE, SET FALSE;
           SQL
           # Connect as the control-plane identity itself. SET ROLE from atlas would
           # not activate the target role's superuser authority or grantor identity.
