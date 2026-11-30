@@ -147,6 +147,30 @@ GRANT SELECT, INSERT, DELETE
 GRANT USAGE, SELECT
     ON SEQUENCE public.customer_benchmark_captures_id_seq TO atlas_api_runtime;
 
+DO $atlas_benchmark_capture_runtime_guard$
+DECLARE
+    runtime_bypasses_rls boolean;
+BEGIN
+    SELECT rolbypassrls INTO runtime_bypasses_rls
+    FROM pg_roles WHERE rolname = 'atlas_api_runtime';
+    IF runtime_bypasses_rls IS DISTINCT FROM true THEN
+        RAISE EXCEPTION
+            'atlas_api_runtime must BYPASSRLS because this table intentionally has no end-user policies';
+    END IF;
+    IF NOT has_table_privilege('atlas_api_runtime', 'public.customer_benchmark_captures', 'SELECT')
+       OR NOT has_table_privilege('atlas_api_runtime', 'public.customer_benchmark_captures', 'INSERT')
+       OR NOT has_table_privilege('atlas_api_runtime', 'public.customer_benchmark_captures', 'DELETE') THEN
+        RAISE EXCEPTION
+            'atlas_api_runtime requires SELECT, INSERT, and DELETE on benchmark captures';
+    END IF;
+    IF NOT has_sequence_privilege('atlas_api_runtime', 'public.customer_benchmark_captures_id_seq', 'USAGE')
+       OR NOT has_sequence_privilege('atlas_api_runtime', 'public.customer_benchmark_captures_id_seq', 'SELECT') THEN
+        RAISE EXCEPTION
+            'atlas_api_runtime requires USAGE and SELECT on the benchmark capture sequence';
+    END IF;
+END
+$atlas_benchmark_capture_runtime_guard$;
+
 DO $atlas_benchmark_capture_delete_guard$
 DECLARE
     capture_rls_enabled boolean;
@@ -216,6 +240,8 @@ SELECT r.rolname, r.rolcanlogin, r.rolinherit, r.rolsuper, r.rolcreaterole,
         WHERE n.nspname='public' AND c.relkind IN ('r','p')
           AND c.relname <> 'customer_benchmark_captures'
           AND has_table_privilege(r.rolname,c.oid,'DELETE')) AS public_tables_with_delete_privileges,
+       has_table_privilege(r.rolname,'public.customer_benchmark_captures','SELECT') AS benchmark_capture_select,
+       has_table_privilege(r.rolname,'public.customer_benchmark_captures','INSERT') AS benchmark_capture_insert,
        has_table_privilege(r.rolname,'public.customer_benchmark_captures','DELETE') AS benchmark_capture_delete,
        has_table_privilege(r.rolname,'public.customer_benchmark_captures','UPDATE') AS benchmark_capture_update,
        has_table_privilege(r.rolname,'public.research_trial_ledger_head','UPDATE') AS trial_head_update,
