@@ -42,7 +42,7 @@ TRON_SEED = re.compile(r"""(?i)(?<![A-Za-z0-9_])(?:[A-Za-z_][A-Za-z0-9_]*\.)*(?:
 # a nested mnemonic/recovery field. Keep this narrow to named fields in .env
 # files so ordinary documentation/prose is not treated as a credential.
 EMBEDDED_DOTENV_RECOVERY = re.compile(
-    r"""(?i)["'](?:mnemonic|seed|seed[_-]?phrase|recovery[_-]?phrase)\\s*:\\s*(?P<value>[^"'#\\r\\n]+?)\\s*["']"""
+    r"""(?i)["'](?:mnemonic|seed|seed[_-]?phrase|recovery[_-]?phrase)\s*:\s*(?P<value>[^"'#\r\n]+?)\s*["']"""
 )
 TRON_SEED_IN_SOURCE = re.compile(
     r"""(?i)(?<![A-Za-z0-9_])(?:[A-Za-z_][A-Za-z0-9_]*\.)*(?:-\s*)?(?:export\s+)?["']?(?P<key>mnemonic|seed|seed[_-]?phrase|recovery[_-]?phrase|private[_-]?key)["']?\s*[:=]\s*(?P<value>(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')(?:\s*\+\s*(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[A-Za-z_][A-Za-z0-9_.]*))*|[^#\r\n]+)"""
