@@ -98,7 +98,7 @@ def test_existing_active_profile_email_backfill_rejects_unconfirmed_auth_email(m
     assert "confirmed email" in raised.value.detail.lower()
 
 
-def test_active_profile_with_persisted_email_verifies_auth_when_jwt_omits_email(monkeypatch):
+def test_active_profile_reuses_persisted_email_when_jwt_omits_email(monkeypatch):
     auth_id = "11111111-2222-4333-8444-555555555555"
     profile = SimpleNamespace(
         auth_user_id=auth_id,
@@ -140,5 +140,8 @@ def test_active_profile_with_persisted_email_verifies_auth_when_jwt_omits_email(
 
     assert returned_profile is profile
     assert returned_profile.email == "existing@example.test"
-    assert auth_calls == ["test-token"]
-    assert conflict_checks == [(auth_id, "existing@example.test")]
+    # Ordinary Supabase access tokens omit optional email claims. An already
+    # persisted customer email is reused without an Auth round-trip; explicit
+    # unconfirmed claims and missing stored emails are covered separately.
+    assert auth_calls == []
+    assert conflict_checks == []
