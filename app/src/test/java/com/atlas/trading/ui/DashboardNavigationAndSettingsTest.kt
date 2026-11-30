@@ -26,6 +26,12 @@ class DashboardNavigationAndSettingsTest {
     }
 
     @Test
+    fun staleChartPreferenceLoadCannotOverwriteANewerLocalEdit() {
+        assertTrue(shouldApplyLoadedChartPreferences(4, 4))
+        assertFalse(shouldApplyLoadedChartPreferences(4, 5))
+    }
+
+    @Test
     fun dashboardDoesNotFabricateHistoricalEquityData() {
         // Historical values must come from an authenticated customer API, never a generated demo curve.
         assertTrue(generate30DayEquityData().isEmpty())
