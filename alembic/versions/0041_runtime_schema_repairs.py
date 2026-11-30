@@ -100,8 +100,8 @@ def _return_ledger_trigger_owner_to_migration_role(bind) -> None:
 
     Supabase's postgres operator is a non-superuser with a deliberately
     non-inheriting, non-SETtable ADMIN membership in the restricted owner role.
-    A second, temporary membership granted by that operator supplies only the
-    inherited ownership privilege needed for ALTER FUNCTION. It is revoked by
+    A second, temporary membership granted by that operator supplies SET ROLE
+    without inheriting trigger-owner privileges. It is revoked by
     its own grantor immediately after the handback, preserving the control-plane
     membership unchanged.
     """
@@ -167,7 +167,7 @@ def _return_ledger_trigger_owner_to_migration_role(bind) -> None:
             -- The grantor is current_user (postgres), distinct from the
             -- supabase_admin grantor of the preserved control-plane row.
             EXECUTE format(
-                'GRANT %I TO %I WITH INHERIT TRUE, SET FALSE',
+                'GRANT %I TO %I WITH INHERIT FALSE, SET TRUE',
                 role_name,
                 migration_role
             );
