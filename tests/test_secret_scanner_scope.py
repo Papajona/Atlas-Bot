@@ -1635,3 +1635,21 @@ def test_secret_scanner_allows_angle_placeholder_private_key_reference_with_shel
     monkeypatch.setattr(check_no_secrets, "ROOT", tmp_path)
 
     assert check_no_secrets.scan() == []
+
+@pytest.mark.parametrize("separator", [",", ";"])
+def test_secret_scanner_detects_later_assignment_on_the_same_line(
+    tmp_path, monkeypatch, separator
+):
+    secret = "0123456789abcdef0123456789abcdef"
+    (tmp_path / ".env.local").write_text(
+        "NOTE=ordinary" + separator + " SECONDARY_API_KEY=" + secret + "\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(check_no_secrets, "ROOT", tmp_path)
+
+    findings = check_no_secrets.scan()
+
+    assert any(
+        ".env.local:1: credential-like assignment" in item
+        for item in findings
+    )
