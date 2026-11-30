@@ -40,9 +40,15 @@ def upgrade() -> None:
                 "fee_reconciliation_retryable",
                 sa.Boolean(),
                 nullable=False,
-                server_default=sa.true(),
+                server_default=sa.false(),
             ),
             schema=schema,
+        )
+        op.execute(
+            sa.text(
+                "UPDATE trades SET fee_reconciliation_retryable = TRUE "
+                "WHERE fee_reconciliation_pending = TRUE"
+            )
         )
 
 
