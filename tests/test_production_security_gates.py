@@ -990,7 +990,7 @@ def test_ledger_trigger_owner_accepts_only_the_supabase_control_plane_membership
     # Downgrade must temporarily inherit only the existing owner privilege,
     # hand the function back to the non-superuser postgres role, then revoke
     # precisely the temporary grant without touching the Supabase grant.
-    assert "WITH INHERIT TRUE, SET FALSE" in legacy
+    assert "WITH INHERIT FALSE, SET TRUE" in legacy
     assert "ALTER FUNCTION public.atlas_ledger_journal_deferred_check() OWNER TO %I" in legacy
     assert legacy.count("REVOKE %I FROM %I GRANTED BY %I") == 2
 
