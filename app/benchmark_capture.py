@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import hmac
 import json
 import logging
 import re
@@ -98,6 +99,19 @@ async def capture_strategy_prompt(
                 ensure_ascii=False, allow_nan=False,
             )
         )
+        # A plain SHA-256 beside the ciphertext permits dictionary attacks on
+        # short/repeated prompts. Use a keyed digest derived from the configured
+        # application encryption key material instead.
+        key_material = str(
+            settings.app_encryption_keys_json or settings.app_encryption_key
+        ).strip()
+        if not key_material:
+            raise EncryptionKeyConfigurationError("benchmark fingerprint key is unavailable")
+        prompt_fingerprint = hmac.new(
+            key_material.encode("utf-8"),
+            b"atlas-benchmark-prompt-fingerprint-v1:" + prompt.encode("utf-8"),
+            hashlib.sha256,
+        ).hexdigest()
     except (EncryptionKeyConfigurationError, RuntimeError, ValueError, TypeError):
         logger.warning("benchmark_capture_not_stored reason=encryption_unavailable")
         return {"status": "SKIPPED_ENCRYPTION_UNAVAILABLE"}
@@ -131,7 +145,7 @@ async def capture_strategy_prompt(
                 customer_id=customer_id,
                 prompt_ciphertext=encrypted_prompt,
                 native_output_ciphertext=encrypted_output,
-                prompt_sha256=hashlib.sha256(prompt.encode("utf-8")).hexdigest(),
+                prompt_sha256=prompt_fingerprint,
                 consent_version=CONSENT_VERSION,
                 consented_at=now,
                 asset=asset,
