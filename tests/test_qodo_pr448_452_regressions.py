@@ -97,7 +97,14 @@ def test_withdrawal_review_resolves_empty_encrypted_email_from_auth_admin():
     assert "AUTH_LOOKUP_UNAVAILABLE" in route
     assert "AUTH_LOOKUP_DEFERRED" in route
     assert "LEGACY_IDENTITY_UNMAPPED" in route
-    assert "asyncio.wait_for(" in route
+    assert "asyncio.wait_for(" in source
+    bounded_lookup = source[
+        source.index("async def _resolve_withdrawal_auth_emails_bounded"):
+        source.index("def _cached_withdrawal_auth_email")
+    ]
+    assert "asyncio.Semaphore(8)" in bounded_lookup
+    assert "asyncio.gather(" in bounded_lookup
+    assert "_WITHDRAWAL_AUTH_LOOKUP_PER_ID_TIMEOUT_SECONDS" in bounded_lookup
     assert "missing_auth_ids = {" in route
     assert route.index("snapshot.append({") < route.index("missing_auth_ids = {")
     assert "_WITHDRAWAL_AUTH_LOOKUP_MAX_PER_REQUEST = 50" in source
