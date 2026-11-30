@@ -84,20 +84,33 @@ class CustomerDataClient(
     ): Snapshot = withContext(Dispatchers.IO) {
         require(accessToken.isNotBlank()) { "Customer sign-in is required to load account data" }
         val assetClass = scannerAssetClass.lowercase().takeIf {
-            it in setOf("crypto", "forex", "commodity")
+            it in setOf("all", "crypto", "forex", "commodity")
         } ?: "crypto"
-        val (scannerExchange, scannerSymbols) = when (assetClass) {
-            "forex" -> "yfinance" to "EUR_USD,GBP_USD,USD_JPY,AUD_USD,USD_CAD"
-            "commodity" -> "oanda" to "XAU_USD,XAG_USD,WTICO_USD,BCO_USD,NATGAS_USD"
-            else -> "binance" to "BTC/USDT:USDT,ETH/USDT:USDT"
+        val scannerQueries = when (assetClass) {
+            "all" -> listOf(
+                Triple("crypto", "binance", "BTC/USDT:USDT,ETH/USDT:USDT"),
+                Triple("forex", "yfinance", "EUR_USD,GBP_USD,USD_JPY,AUD_USD,USD_CAD"),
+                Triple("commodity", "oanda", "XAU_USD,XAG_USD,WTICO_USD,BCO_USD,NATGAS_USD")
+            )
+            "forex" -> listOf(
+                Triple("forex", "yfinance", "EUR_USD,GBP_USD,USD_JPY,AUD_USD,USD_CAD")
+            )
+            "commodity" -> listOf(
+                Triple("commodity", "oanda", "XAU_USD,XAG_USD,WTICO_USD,BCO_USD,NATGAS_USD")
+            )
+            else -> listOf(
+                Triple("crypto", "binance", "BTC/USDT:USDT,ETH/USDT:USDT")
+            )
         }
         val profileResult = requestJson("/api/customer/me", accessToken)
         val portfolioResult = requestJson("/api/customer/portfolio", accessToken)
-        val marketResult = requestJson(
-            "/api/customer/market-scanner?asset_class=$assetClass&exchange=$scannerExchange&symbols=" +
-                URLEncoder.encode(scannerSymbols, Charsets.UTF_8.name()),
-            accessToken
-        )
+        val marketResults = scannerQueries.map { (requestedClass, scannerExchange, scannerSymbols) ->
+            requestJson(
+                "/api/customer/market-scanner?asset_class=$requestedClass&exchange=$scannerExchange&symbols=" +
+                    URLEncoder.encode(scannerSymbols, Charsets.UTF_8.name()),
+                accessToken
+            )
+        }
         val recentTradesResult = requestJson("/api/customer/trades/recent?limit=20", accessToken)
         val billingResult = requestJson("/api/customer/billing", accessToken)
         val equityHistoryResult = requestJson(
@@ -107,7 +120,9 @@ class CustomerDataClient(
 
         val profile = profileResult.body?.let(::parseProfile)
         val portfolio = portfolioResult.body?.let(::parsePortfolio)
-        val quotes = marketResult.body?.let(::parseMarketQuotes).orEmpty()
+        val quotes = marketResults.flatMap { result ->
+            result.body?.let(::parseMarketQuotes).orEmpty()
+        }
         val recentTrades = recentTradesResult.body?.let(::parseRecentTrades).orEmpty()
         val equityHistory = equityHistoryResult.body?.let(::parseEquityHistory).orEmpty()
         Snapshot(
@@ -116,7 +131,9 @@ class CustomerDataClient(
             marketQuotes = quotes,
             profileUnavailableReason = if (profile == null) profileResult.error ?: "Customer profile unavailable" else null,
             portfolioUnavailableReason = if (portfolio == null) portfolioResult.error ?: "Portfolio unavailable" else null,
-            marketUnavailableReason = if (quotes.isEmpty()) marketResult.error ?: "Live market data unavailable" else null,
+            marketUnavailableReason = if (quotes.isEmpty()) {
+                marketResults.mapNotNull { it.error }.firstOrNull() ?: "Live market data unavailable"
+            } else null,
             recentTrades = recentTrades,
             recentTradesUnavailableReason = if (recentTradesResult.body == null) {
                 recentTradesResult.error ?: "Recent trade history unavailable"
