@@ -1292,10 +1292,14 @@ def test_existing_customer_profile_with_unconfirmed_auth_email_is_denied(monkeyp
         return {
             "sub": "existing-customer-unconfirmed",
             "email": "stored@example.test",
+            "email_confirmed_at": None,
             "user_metadata": {},
         }
 
-    async def auth_user(_token):
+    auth_calls = []
+
+    async def auth_user(token):
+        auth_calls.append(token)
         return {
             "id": "existing-customer-unconfirmed",
             "email": "stored@example.test",
@@ -1315,3 +1319,52 @@ def test_existing_customer_profile_with_unconfirmed_auth_email_is_denied(monkeyp
             )
         )
     assert exc.value.status_code == 403
+    assert auth_calls == ["token"]
+
+
+def test_existing_customer_ordinary_jwt_without_confirmation_claim_skips_auth(monkeypatch):
+    profile = SimpleNamespace(
+        id=991,
+        auth_user_id="existing-customer-ordinary-jwt",
+        email="stored@example.test",
+        display_name="Existing Customer",
+        status="ACTIVE",
+    )
+
+    class Result:
+        def scalar_one_or_none(self):
+            return profile
+
+    class Database:
+        async def execute(self, _statement):
+            return Result()
+
+        async def flush(self):
+            return None
+
+    async def claims(_authorization, *, require_aal2=True):
+        # Ordinary Supabase access tokens do not include email_confirmed_at.
+        return {
+            "sub": "existing-customer-ordinary-jwt",
+            "email": "stored@example.test",
+            "user_metadata": {},
+        }
+
+    auth_calls = []
+
+    async def auth_user(token):
+        auth_calls.append(token)
+        raise AssertionError("ordinary JWTs must not trigger a per-request Auth lookup")
+
+    async def ensure_subscription(_db, _customer):
+        return None
+
+    monkeypatch.setattr(main, "customer_claims", claims)
+    monkeypatch.setattr(main, "_supabase_user", auth_user)
+    monkeypatch.setattr(main, "_ensure_customer_subscription", ensure_subscription)
+
+    returned, _claims = asyncio.run(
+        main.get_customer("Bearer token", Database(), require_aal2=False)
+    )
+    assert returned is profile
+    assert auth_calls == []
