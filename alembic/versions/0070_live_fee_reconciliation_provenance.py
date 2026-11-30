@@ -5,7 +5,7 @@ Revises: 0069_customer_equity_history_and_workspace_preferences
 """
 from __future__ import annotations
 
-from alembic import op
+from alembic import context, op
 import sqlalchemy as sa
 
 
@@ -18,12 +18,15 @@ depends_on = None
 def upgrade() -> None:
     # The downgrade intentionally retains this audit column; make a re-upgrade
     # safe after Alembic's version marker has moved back to revision 0069.
-    bind = op.get_bind()
-    existing_columns = {
-        column["name"] for column in sa.inspect(bind).get_columns("trades")
-    }
-    if "fee_reconciliation_provenance_json" in existing_columns:
-        return
+    # Offline (--sql) generation has no live connection to reflect against, so
+    # skip the column-existence check there and emit the DDL unconditionally.
+    if not context.is_offline_mode():
+        bind = op.get_bind()
+        existing_columns = {
+            column["name"] for column in sa.inspect(bind).get_columns("trades")
+        }
+        if "fee_reconciliation_provenance_json" in existing_columns:
+            return
     op.add_column(
         "trades",
         sa.Column(
