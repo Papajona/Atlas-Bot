@@ -3997,13 +3997,21 @@ async def get_customer(
     if not confirmed or not auth_email:
         raise HTTPException(403, "A confirmed email address is required")
     auth_email_mismatch = bool(email and email != auth_email)
+    if auth_email_mismatch:
+        # A changed Auth address is an account-specific verification/update
+        # condition. Never turn it into a global legacy-identity quarantine:
+        # unrelated unmapped legacy profiles must not suspend this customer.
+        raise HTTPException(
+            409,
+            "The confirmed Auth email differs from the encrypted customer email. Complete the verified email-update process before continuing.",
+        )
     if not email:
         email = auth_email
     name = auth_name or name
 
     # The global legacy gate applies to new provisioning, and to existing profiles
-    # already flagged or missing an encrypted email. It must not suspend unrelated
-    # ACTIVE customers whose encrypted identity is already populated.
+    # already flagged or missing an encrypted email. A verified email change is
+    # handled above as an account-specific conflict, not as legacy quarantine.
     profile_needs_identity_review = (
         profile is None
         or (
@@ -4011,7 +4019,6 @@ async def get_customer(
             and (
                 str(profile.status or "").upper() == "PENDING_IDENTITY_REVIEW"
                 or not str(profile.email or "").strip()
-                or auth_email_mismatch
             )
         )
     )
