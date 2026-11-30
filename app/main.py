@@ -8259,27 +8259,44 @@ async def _recent_closed_platform_trade_returns(db):
 
     complete_fills = []
     incomplete_trade_ids: set[int] = set()
-    # StrategyOutcome has a unique btree index on (trade_id, sequence). Each
-    # lookup walks that index backward and stops at MAX+1; the extra row is an
-    # overflow sentinel, so a long history is rejected without ranking/scanning
-    # every fill for that trade.
-    for trade_id in selected:
-        result = await db.execute(
-            select(StrategyOutcome)
-            .where(StrategyOutcome.trade_id == trade_id)
-            .order_by(StrategyOutcome.sequence.desc())
-            .limit(_RISK_OUTCOME_MAX_FILL_ROWS_PER_TRADE + 1)
+    # Rank only eligible platform lifecycle rows, then retain MAX+1 per trade.
+    # This is one batched window query rather than one sequential round trip per
+    # sampled trade; the extra row remains the overflow sentinel.
+    ranked_fills = (
+        select(
+            StrategyOutcome.id.label("outcome_id"),
+            StrategyOutcome.trade_id.label("trade_id"),
+            func.row_number().over(
+                partition_by=StrategyOutcome.trade_id,
+                order_by=(
+                    StrategyOutcome.sequence.desc(),
+                    StrategyOutcome.id.desc(),
+                ),
+            ).label("fill_rank"),
         )
-        raw_fills = list(result.scalars().all())
+        .where(
+            StrategyOutcome.trade_id.in_(selected),
+            StrategyOutcome.customer_id.is_(None),
+            StrategyOutcome.lifecycle_status.in_(("CLOSED", "PARTIAL_CLOSED")),
+        )
+        .subquery("ranked_recent_platform_fills")
+    )
+    result = await db.execute(
+        select(StrategyOutcome, ranked_fills.c.trade_id, ranked_fills.c.fill_rank)
+        .join(ranked_fills, ranked_fills.c.outcome_id == StrategyOutcome.id)
+        .where(ranked_fills.c.fill_rank <= _RISK_OUTCOME_MAX_FILL_ROWS_PER_TRADE + 1)
+        .order_by(ranked_fills.c.trade_id, ranked_fills.c.fill_rank)
+    )
+    fills_by_trade: dict[int, list[Any]] = {}
+    for row, trade_id, fill_rank in result.all():
+        fills_by_trade.setdefault(int(trade_id), []).append(row)
+
+    for trade_id in selected:
+        raw_fills = fills_by_trade.get(trade_id, [])
         if len(raw_fills) > _RISK_OUTCOME_MAX_FILL_ROWS_PER_TRADE:
             incomplete_trade_ids.add(trade_id)
             continue
-        fills = [
-            row for row in raw_fills
-            if row.customer_id is None
-            and str(row.lifecycle_status or "").upper() in {"CLOSED", "PARTIAL_CLOSED"}
-        ]
-        complete_fills.extend(reversed(fills))
+        complete_fills.extend(reversed(raw_fills))
 
     return (
         _aggregate_closed_outcome_fills(
