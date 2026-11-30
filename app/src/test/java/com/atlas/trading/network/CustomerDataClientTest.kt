@@ -321,6 +321,7 @@ class CustomerDataClientTest {
 
             val advanced = client.advancePaperOrder("aal2-customer-token", "android-paper-test")
             assertEquals("WAITING_FOR_NEXT_COMPLETED_BAR", advanced.status)
+            assertEquals("65000", advanced.order?.limitPrice)
             val advanceRequest = server.takeRequest()
             assertEquals("POST", advanceRequest.method)
             assertEquals("/api/customer/paper/orders/android-paper-test/advance", advanceRequest.path)
@@ -328,6 +329,7 @@ class CustomerDataClientTest {
 
             val cancelled = client.cancelPaperOrder("aal2-customer-token", "android-paper-test")
             assertEquals("CANCELLED", cancelled.status)
+            assertEquals("65000", cancelled.order?.limitPrice)
             val cancelRequest = server.takeRequest()
             assertEquals("POST", cancelRequest.method)
             assertEquals("/api/customer/paper/orders/android-paper-test/cancel", cancelRequest.path)
@@ -379,6 +381,7 @@ class CustomerDataClientTest {
         assertEquals("0.01", orders.first().remainingQuantity)
         assertEquals("paper-2", orders.last().clientOrderId)
         assertEquals("MARKET", orders.first().orderType)
+        assertEquals(null, orders.first().limitPrice)
         assertEquals("LIMIT", orders.last().orderType)
         assertEquals("65000", orders.last().limitPrice)
         assertEquals("3200", orders.last().averageFillPrice)
