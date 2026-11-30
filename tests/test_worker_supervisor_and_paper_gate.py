@@ -62,6 +62,10 @@ def test_customer_forex_paper_cycle_stops_before_market_data_or_ai(monkeypatch):
         def scalar_one_or_none(self):
             return bot
 
+        def all(self):
+            # The identity-collision query has no legacy rows in this fixture.
+            return []
+
     class FakeDB:
         async def __aenter__(self):
             return self
@@ -141,6 +145,10 @@ def test_persisted_bot_invalid_risk_fraction_stops_before_market_data_or_ai(monk
         def scalar_one_or_none(self):
             return bot
 
+        def all(self):
+            # The identity-collision query has no legacy rows in this fixture.
+            return []
+
     class FakeDB:
         async def __aenter__(self):
             return self
@@ -219,6 +227,10 @@ def test_persisted_live_bot_invalid_equity_stops_before_market_data_or_ai(monkey
     class Result:
         def scalar_one_or_none(self):
             return bot
+
+        def all(self):
+            # The identity-collision query has no legacy rows in this fixture.
+            return []
 
     class FakeDB:
         async def __aenter__(self):
@@ -300,10 +312,11 @@ def test_supervisor_invalid_persisted_risk_stops_bot_on_first_cycle(monkeypatch,
             return bot
 
         def scalars(self):
-            return self
+            return SimpleNamespace(all=lambda: [bot])
 
         def all(self):
-            return [bot]
+            # The separate customer-identity collision check has no matching row.
+            return []
 
     class FakeDB:
         async def __aenter__(self):
@@ -384,10 +397,11 @@ def test_supervisor_preserves_risk_stop_when_decision_recording_raises(monkeypat
             return bot
 
         def scalars(self):
-            return self
+            return SimpleNamespace(all=lambda: [bot])
 
         def all(self):
-            return [bot]
+            # The separate customer-identity collision check has no matching row.
+            return []
 
     class FakeDB:
         async def __aenter__(self):
