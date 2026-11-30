@@ -128,6 +128,13 @@ def test_benchmark_capture_runtime_role_has_only_required_table_access():
     # The runtime is explicitly a BYPASSRLS service role; grants and application
     # owner scoping, not end-user Postgres policies, govern this deployment.
     assert "LOGIN NOINHERIT BYPASSRLS" in provision
+    assert "SELECT rolbypassrls FROM pg_roles WHERE rolname = current_user" in service
+    assert '"can_select": bypasses_rls and bool(row["can_select"])' in service
+    assert '"can_insert": bypasses_rls and bool(row["can_insert"])' in service
+    assert '"can_delete": bypasses_rls and bool(row["can_delete"])' in service
+    assert "atlas_benchmark_capture_runtime_guard" in provision
+    assert "runtime_bypasses_rls IS DISTINCT FROM true" in provision
+    assert "benchmark_capture_select" in provision and "benchmark_capture_insert" in provision
     assert "ON TABLE public.customer_benchmark_captures TO atlas_api_runtime" in provision
     assert "ON SEQUENCE public.customer_benchmark_captures_id_seq TO atlas_api_runtime" in provision
     assert "'customer_benchmark_captures'" in provision
@@ -218,6 +225,7 @@ async def test_postgres_concurrent_benchmark_capture_enforces_twenty_per_24_hour
 
     from app.benchmark_capture import (
         MAX_CAPTURES_PER_24_HOURS,
+        benchmark_capture_permissions,
         capture_strategy_prompt,
     )
     from app.config import settings
@@ -240,6 +248,11 @@ async def test_postgres_concurrent_benchmark_capture_enforces_twenty_per_24_hour
     cleanup_error: BaseException | None = None
     try:
         async with sessions() as db:
+            permissions = await benchmark_capture_permissions(db)
+            assert permissions["bypasses_rls"] is True
+            assert permissions["can_select"] is True
+            assert permissions["can_insert"] is True
+            assert permissions["can_delete"] is True
             customer = CustomerProfile(
                 auth_user_id=f"benchmark-cap-{marker}",
                 email=f"benchmark-cap-{marker}@example.invalid",
