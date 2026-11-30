@@ -1837,7 +1837,7 @@ def test_broker_snapshot_reconciles_verified_fee_increase_without_new_fill():
 
 
 def test_trade_history_fee_requires_complete_order_matched_fills_in_one_currency():
-    order = {"id": "broker-42", "filled": "0.3"}
+    order = {"id": "broker-42", "filled": "0.3", "symbol": "BTC/USDT"}
     history = [
         {
             "id": "fill-1",
@@ -1887,7 +1887,7 @@ def test_trade_history_fee_requires_complete_order_matched_fills_in_one_currency
 def test_unidentified_trade_history_fill_cannot_be_marked_complete():
     from types import SimpleNamespace
 
-    order = {"id": "missing-fill-id-order", "filled": "0.3"}
+    order = {"id": "missing-fill-id-order", "filled": "0.3", "symbol": "BTC/USDT"}
     history = [{
         "order": "missing-fill-id-order",
         "amount": "0.3",
@@ -1917,6 +1917,41 @@ def test_unidentified_trade_history_fill_cannot_be_marked_complete():
     )
     assert result is order
     assert "_atlas_fee_history_complete" not in result
+
+
+def test_trade_history_base_fees_are_valued_at_each_fill_price():
+    order = {"id": "broker-77", "filled": "0.3", "symbol": "BTC/USDT"}
+    history = [
+        {
+            "id": "fill-a",
+            "order": "broker-77",
+            "amount": "0.1",
+            "price": "100",
+            "fee": {"cost": "0.001", "currency": "BTC"},
+        },
+        {
+            "id": "fill-b",
+            "order": "broker-77",
+            "amount": "0.2",
+            "price": "200",
+            "fee": {"cost": "0.001", "currency": "BTC"},
+        },
+    ]
+
+    enriched = execution._merge_authoritative_trade_history_fee(
+        order, history, expected_order_id="broker-77", symbol="BTC/USDT"
+    )
+    assert enriched is not None
+    # 0.001 BTC at 100 plus 0.001 BTC at 200 is 0.3 USDT.
+    assert enriched["fees"] == [{"cost": "0.300", "currency": "USDT"}]
+
+    missing_price = execution._merge_authoritative_trade_history_fee(
+        order,
+        [{k: v for k, v in history[0].items() if k != "price"}, history[1]],
+        expected_order_id="broker-77",
+        symbol="BTC/USDT",
+    )
+    assert missing_price is None
 
 
 def test_fee_history_pages_from_order_time_until_full_order_quantity_is_covered():
