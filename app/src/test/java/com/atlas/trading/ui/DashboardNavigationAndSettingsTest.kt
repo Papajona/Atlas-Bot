@@ -23,6 +23,10 @@ class DashboardNavigationAndSettingsTest {
         assertEquals("Crypto", AssetClass.CRYPTO.label)
         assertEquals("Forex", AssetClass.FOREX.label)
         assertEquals("Commodities", AssetClass.COMMODITIES.label)
+        assertEquals("all", AssetClass.ALL.scannerAssetClass)
+        assertEquals("crypto", AssetClass.CRYPTO.scannerAssetClass)
+        assertEquals("forex", AssetClass.FOREX.scannerAssetClass)
+        assertEquals("commodity", AssetClass.COMMODITIES.scannerAssetClass)
     }
 
     @Test
