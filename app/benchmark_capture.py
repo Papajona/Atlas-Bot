@@ -97,7 +97,14 @@ async def capture_strategy_prompt(
     """Persist a prompt/output pair only after explicit, per-request user consent."""
     if not prompt or not isinstance(prompt, str):
         return {"status": "SKIPPED_INVALID_PROMPT"}
-    permissions = await benchmark_capture_permissions(db)
+    # This is optional, consent-gated telemetry. Probe capabilities in a savepoint:
+    # a failed SQL query must not leave the caller's strategy-save transaction aborted.
+    try:
+        async with db.begin_nested():
+            permissions = await benchmark_capture_permissions(db)
+    except Exception:
+        logger.exception("benchmark_capture_not_stored reason=permission_probe_failed")
+        return {"status": "SKIPPED_STORAGE_UNAVAILABLE"}
     if not (permissions["can_select"] and permissions["can_insert"] and permissions["can_delete"]):
         return {"status": "SKIPPED_STORAGE_UNAVAILABLE"}
     if contains_obvious_sensitive_text(prompt):
