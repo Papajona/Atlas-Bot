@@ -140,8 +140,12 @@ def check_settings(settings: Any, *, encryption_check=None, calibration_check=No
     if _s(settings, "customer_paper_ledger_enabled", False):
         if not _text(_s(settings, "customer_paper_database_url")):
             out.append((FAIL, "customer_paper_ledger", "enabled but CUSTOMER_PAPER_DATABASE_URL is empty; the shared-database flag does not replace the target URL"))
+        elif not _s(settings, "customer_paper_shared_database_enabled", False):
+            out.append((FAIL, "customer_paper_ledger", "CUSTOMER_PAPER_SHARED_DATABASE_ENABLED must be true for the configured shared-schema runtime"))
+        elif not _s(settings, "customer_totp_required", True):
+            out.append((FAIL, "customer_paper_ledger", "CUSTOMER_TOTP_REQUIRED must be true to match the customer paper API runtime gate"))
         else:
-            out.append((PASS, "customer_paper_ledger", "enabled with an explicit database URL (role/RLS preflight runs at startup)"))
+            out.append((PASS, "customer_paper_ledger", "enabled with explicit target URL, shared-database permission and required customer TOTP"))
     else:
         out.append((INFO, "customer_paper_ledger", "disabled (default): customer paper orders are unavailable"))
     if _s(settings, "customer_totp_required", True):
