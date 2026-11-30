@@ -3288,7 +3288,10 @@ async def _reconciliation_loop():
                             Trade.exchange == settings.default_exchange,
                             or_(
                                 Trade.status.in_(["PENDING", "OPEN", "PARTIAL", "UNKNOWN"]),
-                                Trade.fee_reconciliation_pending.is_(True),
+                                and_(
+                                    Trade.fee_reconciliation_pending.is_(True),
+                                    Trade.fee_reconciliation_retryable.is_(True),
+                                ),
                             ),
                         ).limit(1)
                     )).scalar_one_or_none()
@@ -3353,7 +3356,10 @@ async def _reconciliation_loop():
                         Trade.customer_id.is_not(None),
                         or_(
                             Trade.status.in_(["PENDING", "OPEN", "PARTIAL", "UNKNOWN"]),
-                            Trade.fee_reconciliation_pending.is_(True),
+                            and_(
+                                Trade.fee_reconciliation_pending.is_(True),
+                                Trade.fee_reconciliation_retryable.is_(True),
+                            ),
                         ),
                     ).distinct()
                 )).scalars().all()
