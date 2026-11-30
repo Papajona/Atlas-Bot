@@ -111,12 +111,13 @@ def _aggregate_completed_strategy_outcomes(outcomes):
 
 
 async def _recent_completed_trade_returns(db, customer_id: int | None, limit: int) -> list[float]:
-    """Return only completed outcomes with persisted notional and fee evidence."""
+    """Return complete, fee-adjusted trade returns, including legacy partial closes."""
     if limit <= 0:
         return []
     query = (
-        select(StrategyOutcome)
+        select(StrategyOutcome.trade_id)
         .where(StrategyOutcome.lifecycle_status == "CLOSED")
+        .where(StrategyOutcome.trade_id.is_not(None))
         .order_by(StrategyOutcome.created_at.desc(), StrategyOutcome.id.desc())
         .limit(max(100, limit * 20))
     )
@@ -125,61 +126,110 @@ async def _recent_completed_trade_returns(db, customer_id: int | None, limit: in
     else:
         query = query.where(StrategyOutcome.customer_id == customer_id)
 
-    rows = (await db.execute(query)).scalars().all()
-    returns: list[float] = []
-    seen_trade_ids: set[int] = set()
-    for row in rows:
-        if str(getattr(row, "lifecycle_status", "")).upper() != "CLOSED":
-            continue
-        trade_id = getattr(row, "trade_id", None)
-        if trade_id is not None and int(trade_id) in seen_trade_ids:
-            continue
-        try:
-            metadata = json.loads(row.metadata_json or "{}")
-        except (TypeError, ValueError):
-            continue
-        if not isinstance(metadata, dict):
-            continue
-        if metadata.get("aggregate_notional_complete") is False:
-            continue
-        if metadata.get("aggregate_fee_basis_complete") is False:
-            continue
-        if metadata.get("fee_basis_complete") is False:
-            continue
+    candidate_rows = (await db.execute(query)).all()
+    trade_ids = list(dict.fromkeys(
+        int(row[0] if isinstance(row, tuple) else row.trade_id)
+        for row in candidate_rows
+        if (row[0] if isinstance(row, tuple) else row.trade_id) is not None
+    ))
+    if not trade_ids:
+        return []
 
-        notional_raw = (
-            metadata.get("aggregate_closing_notional")
-            if "aggregate_notional_complete" in metadata
-            else metadata.get("closing_notional")
+    # Fetch all bounded candidate lifecycles together. Historical deployments
+    # wrote one CLOSED row per fill; reading only the final row understated
+    # multi-fill losses and could incorrectly pass consecutive-loss gates.
+    fills_query = (
+        select(StrategyOutcome)
+        .where(
+            StrategyOutcome.trade_id.in_(trade_ids),
+            StrategyOutcome.lifecycle_status.in_(("CLOSED", "PARTIAL_CLOSED")),
         )
-        if notional_raw in (None, ""):
-            notional_raw = metadata.get("closing_notional")
-        try:
-            notional = Decimal(str(notional_raw))
-            fee = Decimal(str(row.fee or 0))
-            net_pnl = Decimal(str(row.net_pnl or 0))
-        except (InvalidOperation, TypeError, ValueError):
-            continue
-        if (
-            notional <= 0
-            or notional.is_nan()
-            or notional.is_infinite()
-            or fee.is_nan()
-            or fee.is_infinite()
-            or net_pnl.is_nan()
-            or net_pnl.is_infinite()
-        ):
-            continue
+        .order_by(StrategyOutcome.trade_id, StrategyOutcome.sequence, StrategyOutcome.id)
+    )
+    if customer_id is None:
+        fills_query = fills_query.where(StrategyOutcome.customer_id.is_(None))
+    else:
+        fills_query = fills_query.where(StrategyOutcome.customer_id == customer_id)
+    fill_rows = (await db.execute(fills_query)).scalars().all()
 
-        try:
-            value = float(row.net_return_bps)
-        except (TypeError, ValueError):
-            value = float(net_pnl / notional * Decimal("10000"))
-        if not math.isfinite(value):
+    grouped: dict[int, list[Any]] = {}
+    for row in fill_rows:
+        if row.trade_id is not None:
+            grouped.setdefault(int(row.trade_id), []).append(row)
+
+    returns: list[float] = []
+    for trade_id in trade_ids:
+        rows = grouped.get(trade_id, [])
+        if not rows:
             continue
-        returns.append(value)
-        if trade_id is not None:
-            seen_trade_ids.add(int(trade_id))
+        aggregate_rows = []
+        for row in rows:
+            try:
+                metadata = json.loads(row.metadata_json or "{}")
+            except (TypeError, ValueError):
+                continue
+            if isinstance(metadata, dict) and "aggregate_notional_complete" in metadata:
+                aggregate_rows.append((row, metadata))
+
+        if aggregate_rows:
+            row, metadata = aggregate_rows[-1]
+            if metadata.get("aggregate_notional_complete") is not True:
+                continue
+            if metadata.get("aggregate_fee_basis_complete") is False:
+                continue
+            try:
+                notional = Decimal(str(metadata.get("aggregate_closing_notional")))
+                net_pnl = Decimal(str(row.net_pnl))
+                fee = Decimal(str(row.fee or 0))
+                if not all(value.is_finite() for value in (notional, net_pnl, fee)):
+                    continue
+                if notional <= 0:
+                    continue
+                ratio = net_pnl / notional
+                value = float(ratio * Decimal("10000"))
+            except (InvalidOperation, TypeError, ValueError, ArithmeticError, OverflowError):
+                continue
+            if math.isfinite(value):
+                returns.append(value)
+        else:
+            # Reconstruct historical whole-trade returns only when every close
+            # has usable notional, fee, and net-PnL evidence. Never substitute
+            # the final fill's per-fill return for a multi-fill trade.
+            total_notional = Decimal("0")
+            total_net_pnl = Decimal("0")
+            complete = True
+            for row in rows:
+                try:
+                    metadata = json.loads(row.metadata_json or "{}")
+                    if not isinstance(metadata, dict):
+                        complete = False
+                        break
+                    notional = Decimal(str(metadata.get("closing_notional")))
+                    fee = Decimal(str(row.fee or 0))
+                    net_pnl = Decimal(str(row.net_pnl))
+                    if not all(value.is_finite() for value in (notional, fee, net_pnl)):
+                        complete = False
+                        break
+                    if notional <= 0:
+                        complete = False
+                        break
+                    total_notional += notional
+                    total_net_pnl += net_pnl
+                    if not total_notional.is_finite() or not total_net_pnl.is_finite():
+                        complete = False
+                        break
+                except (InvalidOperation, TypeError, ValueError, ArithmeticError):
+                    complete = False
+                    break
+            if not complete or total_notional <= 0:
+                continue
+            try:
+                value = float(total_net_pnl / total_notional * Decimal("10000"))
+            except (ArithmeticError, OverflowError, ValueError):
+                continue
+            if math.isfinite(value):
+                returns.append(value)
+
         if len(returns) >= limit:
             break
     return returns
