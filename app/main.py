@@ -1449,7 +1449,12 @@ _APP_DIR = Path(__file__).resolve().parent
 templates = Jinja2Templates(directory=str(_APP_DIR / "templates"))
 app.mount("/static", StaticFiles(directory=str(_APP_DIR / "static")), name="static")
 # Keep telemetry outside the body limiter so 413 responses receive the normal security headers.
-app.add_middleware(BodySizeLimitMiddleware, max_bytes=settings.max_request_body_bytes)
+app.add_middleware(
+    BodySizeLimitMiddleware,
+    max_bytes=settings.max_request_body_bytes,
+    body_idle_timeout_seconds=settings.request_body_idle_timeout_seconds,
+    body_total_timeout_seconds=settings.request_body_total_timeout_seconds,
+)
 app.add_middleware(TelemetryMiddleware)
 
 _instance_id = os.getenv("K_REVISION", "local") + ":" + uuid.uuid4().hex[:12]
