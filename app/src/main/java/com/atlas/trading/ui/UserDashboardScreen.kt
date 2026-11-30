@@ -84,7 +84,7 @@ enum class AssetClass(
     val badge: String,
     val scannerAssetClass: String
 ) {
-    ALL("All Markets", "🌐", "crypto"),
+    ALL("All Markets", "🌐", "all"),
     CRYPTO("Crypto", "🪙", "crypto"),
     FOREX("Forex", "💱", "forex"),
     COMMODITIES("Commodities", "🥇", "commodity")
@@ -612,9 +612,10 @@ fun UserDashboardScreen(
                                         ?.joinToString("\n") {
                                             "${it.symbol}: ${it.price} • ${it.signal}"
                                         } ?: when (selectedAssetClass) {
+                                            AssetClass.ALL -> "No verified quotes are currently available from the crypto, FX, or commodity feeds."
+                                            AssetClass.CRYPTO -> "Crypto market data unavailable. Sign in to an authorized customer account and confirm the market-scanner entitlement and provider."
                                             AssetClass.FOREX -> "FX quotes unavailable. Confirm the scanner entitlement and read-only provider response."
                                             AssetClass.COMMODITIES -> "Commodity quotes unavailable. This scanner requires configured OANDA practice credentials and supported instruments."
-                                            else -> "Crypto market data unavailable. Sign in to an authorized customer account and confirm the market-scanner entitlement and provider."
                                         }
                                     Text(
                                         text = scannerMessage,
@@ -1865,17 +1866,14 @@ private fun WatchlistCard(
                         }
                     }
                 }
-                else -> {
-                    if (selectedAssetClass == AssetClass.ALL) {
-                        Text(
-                            "Showing the crypto feed. Select Forex or Commodities to load their read-only scanner data.",
-                            fontSize = 10.sp,
-                            color = textMuted
-                        )
-                    }
+                AssetClass.ALL, AssetClass.CRYPTO -> {
                     if (marketQuotes.isEmpty()) {
                         Text(
-                            "Crypto prices unavailable — sign in to an authorized customer account and confirm market-scanner access. No placeholder prices are shown.",
+                            if (selectedAssetClass == AssetClass.ALL) {
+                                "No verified quotes are currently available from the configured market feeds."
+                            } else {
+                                "Crypto prices unavailable — sign in to an authorized customer account and confirm market-scanner access. No placeholder prices are shown."
+                            },
                             fontSize = 12.sp,
                             color = textMuted
                         )
