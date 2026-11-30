@@ -486,7 +486,7 @@ def _yaml_scalar_values(
 
 
 GITHUB_SECRET_REFERENCE = re.compile(
-    r"^\\$\\{\\{\\s*secrets\\.[A-Za-z_][A-Za-z0-9_]*\\s*\\}\\}$"
+    r"^\$\{\{\s*secrets\.[A-Za-z_][A-Za-z0-9_]*\s*\}\}$"
 )
 
 
