@@ -1070,6 +1070,7 @@ def scan() -> list[str]:
                 if not source_code and not _is_assignment_context(
                     line, match.start(),
                     dockerfile=dockerfile_context,
+                    makefile=makefile_context,
                     procfile=procfile_context,
                 ):
                     continue
