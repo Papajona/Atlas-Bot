@@ -800,7 +800,7 @@ def _prepare_live_fee(trade: Trade, order: dict[str, Any], filled: float, fill_p
         order, trade.symbol, fill_price, filled, fallback_taker_bps=bps
     )
     pending_fee = bool(getattr(trade, "fee_reconciliation_pending", False))
-    pending_retryable = bool(getattr(trade, "fee_reconciliation_retryable", True))
+    pending_retryable = bool(getattr(trade, "fee_reconciliation_retryable", False))
     history_complete = bool(order.get("_atlas_fee_history_complete"))
     try:
         provenance = json.loads(
@@ -873,7 +873,7 @@ def _prepare_live_fee(trade: Trade, order: dict[str, Any], filled: float, fill_p
         trade.fee_reconciliation_pending = True
         trade.fee_reconciliation_retryable = (
             quality == UNVERIFIED
-            or pending_retryable
+            or (pending_fee and pending_retryable)
             or has_unresolved_unknown_denomination
         )
         _record_pending_observation(quality, note)
@@ -894,7 +894,10 @@ def _prepare_live_fee(trade: Trade, order: dict[str, Any], filled: float, fill_p
             "fee_total_quote": str(observed_cumulative),
             "fee_entries": safe_fee_entries,
         }
-        provenance["unresolved_observations"] = observations[-20:]
+        provenance["resolved_observations"] = (
+            provenance.get("resolved_observations", []) + observations
+        )[-20:]
+        provenance["unresolved_observations"] = []
         trade.fee_reconciliation_provenance_json = json.dumps(
             provenance, sort_keys=True, separators=(",", ":"), default=str
         )
