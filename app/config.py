@@ -144,6 +144,16 @@ class Settings(BaseSettings):
             raise ValueError("paper market impact settings must be finite and non-negative")
         return float(value)
 
+    @field_validator("customer_paper_spot_taker_bps")
+    @classmethod
+    def _validate_customer_paper_spot_taker_bps(cls, value: float) -> float:
+        parsed = float(value)
+        if not math.isfinite(parsed) or parsed < 0.0:
+            raise ValueError(
+                "CUSTOMER_PAPER_SPOT_TAKER_BPS must be finite and non-negative"
+            )
+        return parsed
+
     @field_validator("customer_paper_initial_balance")
     @classmethod
     def _validate_customer_paper_initial_balance(cls, value: float) -> float:
