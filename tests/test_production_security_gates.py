@@ -993,9 +993,17 @@ def test_ledger_trigger_owner_accepts_only_the_supabase_control_plane_membership
     assert "WITH INHERIT TRUE, SET TRUE" in legacy
     assert "ALTER FUNCTION public.atlas_ledger_journal_deferred_check() OWNER TO %I" in legacy
     assert legacy.count("REVOKE %I FROM %I GRANTED BY %I") == 2
-    assert "GRANT atlas_ledger_trigger_owner TO supabase_admin WITH ADMIN OPTION" in workflow
-    assert "GRANTED BY supabase_admin" in workflow
-    assert "REVOKE atlas_ledger_trigger_owner FROM supabase_admin" in workflow
+    # CI must create the exact control-plane edge as supabase_admin itself;
+    # a temporary membership would make its later revoke fail under PostgreSQL 17.
+    assert "SET ROLE supabase_admin;" in workflow
+    assert "RESET ROLE;" in workflow
+    assert "GRANT atlas_ledger_trigger_owner TO postgres" in workflow
+    assert "verify_supabase_trigger_owner_membership" in workflow
+    assert "grantor_role.rolname = 'supabase_admin'" in workflow
+    assert "COALESCE((to_jsonb(m)->>'inherit_option')::boolean, false) = false" in workflow
+    assert "COALESCE((to_jsonb(m)->>'set_option')::boolean, false) = false" in workflow
+    assert "GRANT atlas_ledger_trigger_owner TO supabase_admin WITH ADMIN OPTION" not in workflow
+    assert "REVOKE atlas_ledger_trigger_owner FROM supabase_admin" not in workflow
 
     # CI covers the no-owner/no-ACL restore hardening and a non-superuser
     # downgrade through 0040 followed by replay through 0041.
