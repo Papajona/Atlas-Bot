@@ -485,9 +485,21 @@ def _yaml_scalar_values(
         active_nodes.remove(node_identity)
 
 
+GITHUB_SECRET_REFERENCE = re.compile(
+    r"^\\$\\{\\{\\s*secrets\\.[A-Za-z_][A-Za-z0-9_]*\\s*\\}\\}$"
+)
+
+
+def _is_github_secret_reference(value: str) -> bool:
+    """Recognize a GitHub Actions secret reference, not a checked-in secret value."""
+    return GITHUB_SECRET_REFERENCE.fullmatch(value.strip()) is not None
+
+
 def _nonempty_private_scalar(value: str) -> bool:
     candidate = value.strip().strip('"').strip("'").strip()
     if not candidate:
+        return False
+    if _is_github_secret_reference(candidate):
         return False
     normalized = candidate.lower()
     if normalized in {"null", "none", "~", "true", "false"}:
@@ -580,6 +592,8 @@ def _yaml_node_has_private_material(
     try:
         if isinstance(node, ScalarNode):
             candidate = node.value.strip()
+            if _is_github_secret_reference(candidate):
+                return False
             if not candidate or candidate.lower() in {"null", "none", "~", "true", "false"}:
                 return False
             if candidate.lower() in PLACEHOLDERS or ANGLE_PLACEHOLDER.fullmatch(candidate):
@@ -661,6 +675,8 @@ def _yaml_value_is_sensitive(key: str, value_node) -> bool:
         for value in _yaml_scalar_values(value_node):
             candidate = value.strip().strip('"').strip("'").strip()
             if not candidate:
+                continue
+            if _is_github_secret_reference(candidate):
                 continue
             if candidate.lower() in PLACEHOLDERS or ANGLE_PLACEHOLDER.fullmatch(candidate):
                 continue
