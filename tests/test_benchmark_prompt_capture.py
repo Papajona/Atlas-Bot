@@ -40,7 +40,8 @@ def test_strategy_benchmark_capture_is_opt_in_and_private_by_default():
 def test_benchmark_submissions_can_only_be_deleted_by_the_authenticated_owner():
     main = (ROOT / "app" / "main.py").read_text(encoding="utf-8")
     start = main.index('@app.delete("/api/customer/benchmark-captures")')
-    route = main[start:start + 1200]
+    end = main.index('@app.post("/api/customer/strategy-lab/candidates")', start)
+    route = main[start:end]
     assert "get_customer(authorization, db, require_aal2=True)" in route
     assert "delete_customer_benchmark_captures(" in route
     assert 'permissions["can_select"]' in route
