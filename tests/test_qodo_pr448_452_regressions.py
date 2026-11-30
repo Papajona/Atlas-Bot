@@ -767,91 +767,124 @@ def test_stale_identity_quarantine_recovery_persists_for_read_only_requests(
 
     asyncio.run(run())
 
-def test_late_fee_for_partial_close_updates_completed_aggregate_return():
-    partial = SimpleNamespace(
-        id=501, trade_id=100, closing_trade_id=200, sequence=1,
-        lifecycle_status="PARTIAL_CLOSED", customer_id=42,
-        closing_quantity=Decimal("1"), closing_notional=Decimal("100"),
-        realized_pnl=Decimal("5"), fee=Decimal("0.10"),
-        net_pnl=Decimal("4.90"), net_return_bps=490.0,
-        fee_basis_complete=True,
-        metadata_json=json.dumps({
-            "allocated_entry_fee": "0",
-            "closing_fee": "0.10",
-            "fee_basis_complete": True,
-        }),
-    )
-    summary = SimpleNamespace(
-        id=502, trade_id=100, closing_trade_id=201, sequence=2,
-        lifecycle_status="CLOSED", customer_id=42,
-        closing_quantity=Decimal("1"), closing_notional=Decimal("200"),
-        realized_pnl=Decimal("10"), fee=Decimal("0.30"),
-        net_pnl=Decimal("9.70"), net_return_bps=485.0,
-        fee_basis_complete=True,
-        metadata_json=json.dumps({
-            "total_closing_notional": "200",
-            "aggregate_fee_basis_complete": True,
-            "aggregate_net_pnl": "9.70",
-        }),
-    )
+def test_late_fee_reconciliation_rebuilds_summary_and_learning_from_per_fill_evidence():
+    def scenario(corrected_close_id, partial_initially_complete):
+        partial = SimpleNamespace(
+            id=501, trade_id=100, closing_trade_id=200, sequence=1,
+            lifecycle_status="PARTIAL_CLOSED", customer_id=42,
+            closing_quantity=Decimal("1"), closing_notional=Decimal("100"),
+            realized_pnl=Decimal("5"), fee=Decimal("0.10"),
+            net_pnl=Decimal("4.90") if partial_initially_complete else None,
+            net_return_bps=490.0 if partial_initially_complete else None,
+            fee_basis_complete=partial_initially_complete,
+            metadata_json=json.dumps({
+                "allocated_entry_fee": "0",
+                "closing_fee": "0.10",
+                "closing_notional": "100",
+                "fill_realized_pnl": "5",
+                "fill_fee_basis_complete": partial_initially_complete,
+                "fee_basis_complete": partial_initially_complete,
+            }),
+        )
+        summary = SimpleNamespace(
+            id=502, trade_id=100, closing_trade_id=201, sequence=2,
+            lifecycle_status="CLOSED", customer_id=42,
+            closing_quantity=Decimal("1"), closing_notional=Decimal("200"),
+            realized_pnl=Decimal("10"), fee=Decimal("0.30"),
+            net_pnl=Decimal("9.70") if partial_initially_complete else None,
+            net_return_bps=485.0 if partial_initially_complete else None,
+            fee_basis_complete=partial_initially_complete,
+            metadata_json=json.dumps({
+                "total_closing_notional": "200",
+                "aggregate_realized_pnl": "10",
+                "aggregate_fill_count": 2,
+                "aggregate_fee_basis_complete": partial_initially_complete,
+                "aggregate_net_pnl": "9.70" if partial_initially_complete else None,
+                "allocated_entry_fee": "0.10",
+                "closing_fee": "0.10",
+                "closing_notional": "100",
+                "fill_realized_pnl": "5",
+                "fill_fee_basis_complete": True,
+                "fee_basis_complete": partial_initially_complete,
+            }),
+        )
+        episode = SimpleNamespace(
+            entry_trade_id=100,
+            gross_pnl=Decimal("10"),
+            entry_quantity=Decimal("1"),
+            entry_price=Decimal("100"),
+            total_fees=Decimal("0"),
+            net_pnl=Decimal("10"),
+            return_bps=1000.0,
+            updated_at=None,
+        )
+        selected = [partial] if corrected_close_id == 200 else [summary]
 
-    class Scalars:
-        def __init__(self, rows):
-            self.rows = rows
+        class Scalars:
+            def __init__(self, rows):
+                self.rows = rows
 
-        def all(self):
-            return self.rows
+            def all(self):
+                return self.rows
 
-    class Result:
-        def __init__(self, rows=(), scalar=None):
-            self.rows = rows
-            self.scalar = scalar
+        class Result:
+            def __init__(self, rows=(), scalar=None):
+                self.rows = rows
+                self.scalar = scalar
 
-        def scalars(self):
-            return Scalars(self.rows)
+            def scalars(self):
+                return Scalars(self.rows)
 
-        def scalar_one_or_none(self):
-            return self.scalar
+            def scalar_one_or_none(self):
+                return self.scalar
 
-    class Database:
-        def __init__(self):
-            self.calls = 0
+        class Database:
+            def __init__(self):
+                self.calls = 0
 
-        async def execute(self, _statement):
-            self.calls += 1
-            if self.calls == 1:   # Outcome rows linked to the corrected close order.
-                return Result([partial])
-            if self.calls == 2:   # No remaining open position.
-                return Result([])
-            if self.calls == 3:   # Final CLOSED aggregate summary.
-                return Result(scalar=summary)
-            if self.calls == 4:   # Fee-basis completeness across the lifecycle.
-                return Result([partial, summary])
-            if self.calls == 5:   # No learning episode fixture.
-                return Result(scalar=None)
-            raise AssertionError(f"unexpected fee reconciliation query {self.calls}")
+            async def execute(self, _statement):
+                self.calls += 1
+                if self.calls == 1:  # Rows associated with the corrected broker order.
+                    return Result(selected)
+                if self.calls == 2:  # No remaining open position.
+                    return Result([])
+                if self.calls == 3:  # Full fill set for summary and learning recomputation.
+                    return Result([partial, summary])
+                if self.calls == 4:  # Learning episode.
+                    return Result(scalar=episode)
+                raise AssertionError(f"unexpected fee reconciliation query {self.calls}")
 
-        async def get(self, model, _identity):
-            assert model.__name__ == "Trade"
-            return SimpleNamespace(fee_reconciliation_pending=False)
+            async def get(self, model, _identity):
+                assert model.__name__ == "Trade"
+                return SimpleNamespace(fee_reconciliation_pending=False)
 
-    close_trade = SimpleNamespace(
-        id=200, filled_quantity=1, average_fill_price=100,
-        mode="LIVE", customer_id=42, symbol="BTC/USDT", exchange="binance",
-        side="sell",
-    )
-    asyncio.run(execution._apply_reconciled_live_fee_basis(
-        Database(), close_trade, Decimal("1.00")
-    ))
+        corrected_trade = SimpleNamespace(
+            id=corrected_close_id, filled_quantity=1, average_fill_price=100,
+            mode="LIVE", customer_id=42, symbol="BTC/USDT", exchange="binance",
+            side="sell", fee_reconciliation_pending=False,
+        )
+        asyncio.run(execution._apply_reconciled_live_fee_basis(
+            Database(), corrected_trade, Decimal("1.00")
+        ))
+        assert partial.fee == Decimal("1.10")
+        assert partial.net_pnl == Decimal("3.90")
+        assert summary.fee == Decimal("1.30")
+        assert summary.net_pnl == Decimal("8.70")
+        assert summary.net_return_bps == pytest.approx(435.0)
+        assert summary.fee_basis_complete is True
+        assert episode.total_fees == Decimal("1.30")
+        assert episode.net_pnl == Decimal("8.70000000")
+        assert episode.return_bps == pytest.approx(870.0)
+        metadata = json.loads(summary.metadata_json)
+        assert metadata["aggregate_net_pnl"] == "8.70"
+        assert metadata["aggregate_fee_basis_complete"] is True
+        return partial, summary
 
-    assert partial.fee == Decimal("1.10")
-    assert partial.net_pnl == Decimal("3.90")
-    assert summary.fee == Decimal("1.30")
-    assert summary.net_pnl == Decimal("8.70")
-    assert summary.net_return_bps == pytest.approx(435.0)
-    metadata = json.loads(summary.metadata_json)
-    assert metadata["aggregate_net_pnl"] == "8.70"
-    assert metadata["aggregate_fee_basis_complete"] is True
+    # Resolve an unknown earlier partial fee after the final aggregate was already
+    # written, then verify the correction for the final close itself follows the
+    # same aggregate path rather than replacing whole-trade fees with one fill fee.
+    scenario(corrected_close_id=200, partial_initially_complete=False)
+    scenario(corrected_close_id=201, partial_initially_complete=True)
 
 
 def test_dashboard_risk_samples_require_authoritative_fee_basis():
