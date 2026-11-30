@@ -26,6 +26,9 @@ def test_strategy_benchmark_capture_is_opt_in_and_private_by_default():
     assert "ENABLE ROW LEVEL SECURITY" in migration
     assert "REVOKE ALL PRIVILEGES" in migration
     assert "FROM PUBLIC" in migration
+    assert "hmac.new(" in service
+    assert "prompt_fingerprint" in service
+    assert "hashlib.sha256(prompt.encode" not in service
     assert "strategyBenchmarkOptIn" in customer and "labBenchmarkOptIn" in customer
     assert 'type="checkbox"' in customer
     assert "Delete my benchmark submissions" in customer
@@ -122,6 +125,9 @@ def test_benchmark_capture_runtime_role_has_only_required_table_access():
     assert "GRANT SELECT, INSERT, DELETE ON TABLE public.customer_benchmark_captures TO atlas_api_runtime" in migration
     assert "GRANT USAGE, SELECT ON SEQUENCE public.customer_benchmark_captures_id_seq TO atlas_api_runtime" in migration
     assert "GRANT SELECT, INSERT, DELETE" in provision
+    # The runtime is explicitly a BYPASSRLS service role; grants and application
+    # owner scoping, not end-user Postgres policies, govern this deployment.
+    assert "LOGIN NOINHERIT BYPASSRLS" in provision
     assert "ON TABLE public.customer_benchmark_captures TO atlas_api_runtime" in provision
     assert "ON SEQUENCE public.customer_benchmark_captures_id_seq TO atlas_api_runtime" in provision
     assert "'customer_benchmark_captures'" in provision
@@ -159,7 +165,8 @@ def test_read_only_paper_runtime_does_not_attempt_benchmark_capture_queries():
     status = main[status_start:main.index('@app.delete("/api/customer/benchmark-captures")', status_start)]
     delete_start = main.index('@app.delete("/api/customer/benchmark-captures")')
     delete_route = main[delete_start:main.index('@app.post("/api/customer/strategy-lab/candidates")', delete_start)]
-    assert 'if not permissions["can_select"] or not permissions["can_delete"]:' in status
+    assert 'if not permissions["can_select"]:' in status
+    assert "purge_expired_benchmark_captures" not in status
     assert '"status": "UNAVAILABLE"' in status
     assert 'if not permissions["can_delete"]:' in delete_route
     assert '"status": "SKIPPED_STORAGE_UNAVAILABLE"' in service
