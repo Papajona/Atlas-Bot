@@ -109,7 +109,7 @@ def test_active_profile_with_persisted_email_does_not_trigger_auth_backfill(monk
     db = _CustomerIdentityDatabase(profile)
 
     async def verified_claims(_authorization, *, require_aal2=True):
-        return {"sub": auth_id, "email": "existing@example.test"}
+        return {"sub": auth_id, "email": ""}
 
     async def unexpected_auth_call(_token):
         pytest.fail("an active profile with a stored email must not require an Auth backfill")
