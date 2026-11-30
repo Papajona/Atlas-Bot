@@ -1683,7 +1683,7 @@ async def list_open_customer_paper_orders(*, customer_id: int) -> list[dict[str,
             rows = (await conn.execute(text(
                 """
                 SELECT o.id AS order_id, o.client_order_id, o.venue, o.market_type, o.symbol, o.side,
-                       o.quantity, o.metadata_json,
+                       o.order_type, o.limit_price, o.quantity, o.metadata_json,
                        COALESCE(f.filled_quantity,0) AS filled_quantity, e.event_type AS status
                 FROM customer_paper.orders o
                 LEFT JOIN LATERAL (
@@ -1718,6 +1718,11 @@ async def list_open_customer_paper_orders(*, customer_id: int) -> list[dict[str,
                 "market_type": str(row["market_type"]),
                 "symbol": str(row["symbol"]),
                 "side": str(row["side"]),
+                "order_type": str(row["order_type"]),
+                "limit_price": (
+                    _fmt(Decimal(row["limit_price"]))
+                    if row["limit_price"] is not None else None
+                ),
                 "quantity": _fmt(Decimal(row["quantity"])),
                 "filled_quantity": _fmt(Decimal(row["filled_quantity"] or 0)),
                 "status": str(row["status"]),
