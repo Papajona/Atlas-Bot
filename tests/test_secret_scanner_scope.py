@@ -36,6 +36,21 @@ def test_secret_scanner_detects_dockerfile_and_procfile_credentials(tmp_path, mo
     assert any("Procfile:1: credential-like assignment" in item for item in findings)
 
 
+def test_secret_scanner_detects_makefile_target_specific_credentials(tmp_path, monkeypatch):
+    secret = "qZ7mP2xR8vN4kL9sT5yW3uJ6cA0dF1hG"
+    (tmp_path / "Makefile").write_text(
+        "release: " + "API_" + "KEY=" + secret + "\n"
+        + "publish: " + "PRIVATE_" + "KEY=" + secret + "\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(check_no_secrets, "ROOT", tmp_path)
+
+    findings = check_no_secrets.scan()
+
+    assert any("Makefile:1: credential-like assignment" in item for item in findings)
+    assert any("Makefile:2: seed/private-key assignment" in item for item in findings)
+
+
 def test_secret_scanner_detects_credentials_in_docs_android_and_private_key_files(
     tmp_path, monkeypatch
 ):
