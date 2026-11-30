@@ -380,6 +380,16 @@ class CustomerDataClientTest {
     }
 
     @Test
+    fun paperOrderParserDoesNotInventMarketTypeWhenServerOmitsOrderType() {
+        val order = CustomerDataClient.parsePaperOrder(
+            JSONObject(
+                """{"client_order_id":"paper-unknown","symbol":"BTC/USDT","side":"BUY","status":"SUBMITTED"}"""
+            )
+        )
+        assertEquals("UNKNOWN", order.orderType)
+    }
+
+    @Test
     fun failedCustomerAndMarketRequestsStayExplicitlyUnavailable() = runBlocking {
         val server = MockWebServer()
         server.enqueue(MockResponse().setResponseCode(401).setBody("""{"detail":"Unauthorized"}"""))
