@@ -3773,7 +3773,6 @@ def _merge_authoritative_trade_history_fee(
 
     matched_quantity = Decimal("0")
     total_fee = Decimal("0")
-    fee_currency = ""
     seen_fill_ids: set[str] = set()
     matched_fills = 0
     for fill in history:
@@ -3873,7 +3872,7 @@ def _merge_authoritative_trade_history_fee(
     enriched = dict(order)
     # The fee parser prefers the list form; store the verified sum only once.
     enriched.pop("fee", None)
-    enriched["fees"] = [{"cost": str(total_fee), "currency": quote_currency}]
+    enriched["fees"] = [{"cost": format(total_fee.normalize(), "f"), "currency": quote_currency}]
     enriched["_atlas_fee_history_complete"] = True
     return enriched
 
