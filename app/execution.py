@@ -1818,9 +1818,13 @@ async def _apply_fill_to_position(
             if not verified_fee.is_finite() or verified_fee < 0:
                 raise ValueError("verified current fill fee must be finite and non-negative")
             # A verified zero-fee snapshot on an order with no fill has no
-            # lifecycle quantity to allocate. Do not invoke the fee allocator
-            # for zero; a positive fee still fails closed without fill evidence.
-            if verified_fee > 0:
+            # lifecycle quantity to allocate. Preserve zero-fee basis recovery
+            # when this order already has filled quantity, but do not invoke the
+            # allocator for a truly unfilled rejected/cancelled order.
+            verified_quantity = max(
+                Decimal(str(new_filled)), previous_filled_quantity
+            )
+            if verified_fee > 0 or verified_quantity > 0:
                 await _apply_reconciled_live_fee_basis(
                     db, trade, verified_fee,
                     include_verified_components=(
