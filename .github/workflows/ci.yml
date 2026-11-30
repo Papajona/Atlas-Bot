@@ -928,7 +928,12 @@ jobs:
                       PASSWORD 'test_password';
               END IF;
               IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'supabase_admin') THEN
-                  CREATE ROLE supabase_admin NOLOGIN CREATEROLE;
+                  -- The local disposable CI control-plane actor must be able to
+                  -- issue the exact GRANTED BY membership row that the migration
+                  -- validates; do not add a second membership edge to the owner role.
+                  CREATE ROLE supabase_admin NOLOGIN SUPERUSER;
+              ELSE
+                  ALTER ROLE supabase_admin SUPERUSER;
               END IF;
           END
           $create_supabase_migration_probe_roles$;
