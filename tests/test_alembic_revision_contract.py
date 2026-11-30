@@ -480,3 +480,43 @@ def test_0060_downgrade_preserves_model_metadata_indexes():
     model = (ROOT / "app" / "db.py").read_text(encoding="utf-8")
     assert "ix_customer_profiles_unmapped_auth_user_id" in model
     assert "ix_strategy_outcome_platform_closed_trade_time" in model
+
+
+
+def test_0070_upgrade_is_idempotent_after_forward_only_downgrade():
+    import importlib.util
+
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+    from sqlalchemy import create_engine, inspect, text
+
+    migration_path = ROOT / "alembic" / "versions" / "0070_live_fee_reconciliation_provenance.py"
+    spec = importlib.util.spec_from_file_location("migration_0070_fee_provenance_test", migration_path)
+    migration = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(migration)
+
+    engine = create_engine("sqlite://")
+    try:
+        with engine.begin() as connection:
+            connection.execute(text("CREATE TABLE trades (id INTEGER PRIMARY KEY)"))
+            with Operations.context(MigrationContext.configure(connection)):
+                migration.upgrade()
+            assert "fee_reconciliation_provenance_json" in {
+                column["name"] for column in inspect(connection).get_columns("trades")
+            }
+
+            connection.execute(text(
+                "INSERT INTO trades (id, fee_reconciliation_provenance_json) "
+                "VALUES (1, '{\"status\":\"PENDING\"}')"
+            ))
+            with Operations.context(MigrationContext.configure(connection)):
+                migration.downgrade()
+            with Operations.context(MigrationContext.configure(connection)):
+                migration.upgrade()
+
+            preserved = connection.execute(text(
+                "SELECT fee_reconciliation_provenance_json FROM trades WHERE id = 1"
+            )).scalar_one()
+            assert preserved == '{"status":"PENDING"}'
+    finally:
+        engine.dispose()
