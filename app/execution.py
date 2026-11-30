@@ -33,7 +33,7 @@ from .incidents import open_incident
 from .research_validation import edge_decay_check
 from .ids import make_signal_id, client_order_id
 from .audit_chain import record_audit
-from .live_fees import extract_order_fee_quote_decimal, fee_quality_is_verified, UNVERIFIED
+from .live_fees import extract_order_fee_quote_decimal, fee_quality_is_verified, split_symbol, UNVERIFIED
 from .customer_funds import record_ledger_incident
 from .distributed import acquire_lock, release_lock
 
@@ -3873,11 +3873,20 @@ def _merge_authoritative_trade_history_fee(
     *,
     expected_order_id: str,
     stored_filled_quantity: Any = None,
+    symbol: str = "",
 ) -> dict[str, Any] | None:
-    """Build a fee snapshot only from complete, order-matched exchange fills."""
-    order_id = str(order.get("id") or expected_order_id or "").strip()
+    """Build a quote-valued fee snapshot only from complete, order-matched fills."""
+    durable_order_id = str(expected_order_id or "").strip()
+    snapshot_order_id = str(order.get("id") or "").strip()
+    if durable_order_id and snapshot_order_id and durable_order_id != snapshot_order_id:
+        return None
+    order_id = durable_order_id or snapshot_order_id
     if not order_id or not isinstance(history, list):
         return None
+    base_currency, quote_currency = split_symbol(symbol or str(order.get("symbol") or ""))
+    if not base_currency or not quote_currency:
+        return None
+
     observed_quantities: list[Decimal] = []
     for raw_quantity in (order.get("filled"), stored_filled_quantity):
         if raw_quantity is None:
@@ -3891,21 +3900,17 @@ def _merge_authoritative_trade_history_fee(
         observed_quantities.append(quantity)
     if not observed_quantities:
         return None
-    # The persisted row and this broker snapshot are both lower bounds on the
-    # amount of execution the history must explain. A stale broker snapshot
-    # must not make an already-recorded fill disappear from fee reconciliation.
     expected_filled = max(observed_quantities)
     if expected_filled <= 0:
         return None
 
     matched_quantity = Decimal("0")
-    total_fee = Decimal("0")
-    fee_currency = ""
+    total_fee_quote = Decimal("0")
     seen_fill_ids: set[str] = set()
     matched_fills = 0
     for fill in history:
         if not isinstance(fill, dict):
-            continue
+            return None
         info = fill.get("info") if isinstance(fill.get("info"), dict) else {}
         fill_order_id = str(
             fill.get("order")
@@ -3916,9 +3921,6 @@ def _merge_authoritative_trade_history_fee(
         if fill_order_id != order_id:
             continue
         fill_id = str(fill.get("id") or "").strip()
-        # A matching trade without a stable ID cannot be deduplicated across
-        # inclusive history pages. Do not certify an incomplete/ambiguous fee
-        # history or clear a previously withheld customer fee from that data.
         if not fill_id:
             return None
         if fill_id in seen_fill_ids:
@@ -3946,8 +3948,7 @@ def _merge_authoritative_trade_history_fee(
         if not fee_rows:
             return None
 
-        fill_fee = Decimal("0")
-        fill_currency = ""
+        fill_fee_quote = Decimal("0")
         for fee_row in fee_rows:
             if not isinstance(fee_row, dict):
                 return None
@@ -3958,27 +3959,38 @@ def _merge_authoritative_trade_history_fee(
             currency = str(fee_row.get("currency") or "").strip().upper()
             if not cost.is_finite() or not currency:
                 return None
-            if fill_currency and fill_currency != currency:
+            if cost <= 0:
+                continue
+            if currency == quote_currency:
+                fill_fee_quote += cost
+            elif currency == base_currency:
+                raw_fill_price = fill.get("price")
+                if raw_fill_price is None:
+                    raw_fill_price = info.get("price")
+                try:
+                    fill_price = Decimal(str(raw_fill_price))
+                except (TypeError, ValueError, ArithmeticError):
+                    return None
+                if not fill_price.is_finite() or fill_price <= 0:
+                    return None
+                fill_fee_quote += cost * fill_price
+            else:
                 return None
-            fill_currency = currency
-            # Rebates are not customer charges; do not net them against commissions.
-            if cost > 0:
-                fill_fee += cost
-        if fee_currency and fee_currency != fill_currency:
-            return None
-        fee_currency = fill_currency
+
         matched_quantity += amount
-        total_fee += fill_fee
+        total_fee_quote += fill_fee_quote
         matched_fills += 1
 
-    if matched_fills == 0 or not fee_currency:
+    if matched_fills == 0:
         return None
     if abs(matched_quantity - expected_filled) > Decimal("0.000000001"):
         return None
     enriched = dict(order)
-    # The fee parser prefers the list form; store the verified sum only once.
     enriched.pop("fee", None)
-    enriched["fees"] = [{"cost": str(total_fee), "currency": fee_currency}]
+    enriched["fees"] = [{
+        "cost": format(total_fee_quote.normalize(), "f"),
+        "currency": quote_currency,
+    }]
     enriched["_atlas_fee_history_complete"] = True
     return enriched
 
@@ -3992,10 +4004,22 @@ async def _order_with_verified_trade_history_fee(
     stored_filled_quantity: Any = None,
     created_at: Any = None,
     page_limit: int = 100,
-    max_pages: int = 10,
+    max_pages: int = 100,
 ) -> dict[str, Any]:
-    """Use bounded trade-history pages without skipping fills at a timestamp boundary."""
+    """Certify fees only after a terminal order's entire bounded history is exhausted."""
     if not order:
+        return order
+    if str(order.get("status") or "").strip().lower() not in {
+        "closed", "filled", "canceled", "cancelled", "expired"
+    }:
+        return order
+
+    durable_order_id = str(expected_order_id or "").strip()
+    snapshot_order_id = str(order.get("id") or "").strip()
+    if durable_order_id and snapshot_order_id and durable_order_id != snapshot_order_id:
+        return order
+    order_id = durable_order_id or snapshot_order_id
+    if not order_id:
         return order
     fetch_my_trades = getattr(broker, "fetch_my_trades", None)
     if not callable(fetch_my_trades):
@@ -4017,39 +4041,35 @@ async def _order_with_verified_trade_history_fee(
     if since is not None:
         since = max(0, since - 60_000)
 
-    order_id = str(expected_order_id or order.get("id") or "").strip()
     exchange_id = str(
         getattr(getattr(broker, "cfg", None), "exchange_id", "")
         or getattr(getattr(broker, "config", None), "exchange_id", "")
         or ""
     ).lower()
     binance_id_pagination = exchange_id == "binance"
-    binance_order_id_filter = binance_id_pagination and bool(order_id)
+    binance_order_id_filter = binance_id_pagination
     page_limit = max(1, min(int(page_limit), 100))
-    max_pages = max(1, min(int(max_pages), 10))
+    max_pages = max(1, min(int(max_pages), 100))
     collected: list[dict[str, Any]] = []
     seen_fill_ids: set[str] = set()
     cursor = since
     from_id_cursor: int | None = None
+    history_exhausted = False
 
     for _page in range(max_pages):
         request_params: dict[str, Any] = {}
         request_since = cursor
         if binance_id_pagination and from_id_cursor is not None:
-            if order_id:
-                request_params["orderId"] = order_id
-            request_params["fromId"] = str(from_id_cursor)
+            request_params = {"orderId": order_id, "fromId": str(from_id_cursor)}
             request_since = None
         elif binance_order_id_filter:
-            request_params["orderId"] = order_id
+            request_params = {"orderId": order_id}
             request_since = None
         try:
             page = await asyncio.to_thread(
                 fetch_my_trades, symbol, request_since, page_limit, request_params
             )
         except Exception:
-            # Binance orderId filters can be unavailable in some adapters.
-            # Retry from the time boundary without mixing since with orderId/fromId.
             if not binance_order_id_filter or from_id_cursor is not None:
                 return order
             binance_order_id_filter = False
@@ -4063,7 +4083,11 @@ async def _order_with_verified_trade_history_fee(
                 )
             except Exception:
                 return order
-        if not isinstance(page, list) or not page:
+
+        if not isinstance(page, list):
+            return order
+        if not page:
+            history_exhausted = True
             break
 
         page_ids: set[str] = set()
@@ -4072,6 +4096,7 @@ async def _order_with_verified_trade_history_fee(
         page_has_missing_id = False
         for fill in page:
             if not isinstance(fill, dict):
+                page_has_missing_id = True
                 continue
             raw_id = fill.get("id")
             fill_id = str(raw_id).strip() if raw_id is not None else ""
@@ -4086,21 +4111,14 @@ async def _order_with_verified_trade_history_fee(
                 seen_fill_ids.add(fill_id)
                 new_page_ids.add(fill_id)
 
-        enriched = _merge_authoritative_trade_history_fee(
-            order,
-            collected,
-            expected_order_id=order_id,
-            stored_filled_quantity=stored_filled_quantity,
-        )
-        if enriched is not None:
-            return enriched
+        if page_has_missing_id:
+            break
         if len(page) < page_limit:
+            history_exhausted = True
             break
 
         if binance_id_pagination:
-            # Binance trade IDs are monotonically increasing and fetchMyTrades
-            # supports fromId. ID-paginated requests deliberately omit since.
-            if page_has_missing_id or len(page_numeric_ids) != len(page_ids):
+            if len(page_numeric_ids) != len(page_ids):
                 break
             next_from_id = max(page_numeric_ids) + 1 if page_numeric_ids else None
             if next_from_id is None or (
@@ -4110,14 +4128,10 @@ async def _order_with_verified_trade_history_fee(
             from_id_cursor = next_from_id
             continue
 
-        # Other adapters may page inclusively by timestamp. Keep the boundary,
-        # deduplicate IDs, and stop safely if a full page repeats without progress.
-        if page_has_missing_id or not page_ids or not new_page_ids:
+        if not page_ids or not new_page_ids:
             break
-        timestamps = []
+        timestamps: list[int] = []
         for fill in page:
-            if not isinstance(fill, dict):
-                continue
             try:
                 stamp = int(fill.get("timestamp"))
             except (TypeError, ValueError, OverflowError):
@@ -4130,7 +4144,17 @@ async def _order_with_verified_trade_history_fee(
         if cursor is not None and next_cursor < cursor:
             break
         cursor = next_cursor
-    return order
+
+    if not history_exhausted:
+        return order
+    enriched = _merge_authoritative_trade_history_fee(
+        order,
+        collected,
+        expected_order_id=order_id,
+        stored_filled_quantity=stored_filled_quantity,
+        symbol=symbol,
+    )
+    return enriched if enriched is not None else order
 
 async def _apply_broker_snapshot(db, trade: Trade, order: dict[str, Any]):
     """Apply one broker snapshot without guessing an execution outcome.
@@ -4509,15 +4533,33 @@ async def reconcile(exchange: str, symbol: str | None = None) -> dict[str, Any]:
             if order is None:
                 results.append({"trade_id": trade_id, "resolved": False})
                 continue
-            if fee_pending and not is_oanda:
-                order = await _order_with_verified_trade_history_fee(
-                    trade_broker,
-                    order,
-                    symbol=trade_symbol,
-                    expected_order_id=str(broker_order_id or order.get("id") or ""),
-                    stored_filled_quantity=stored_filled_quantity,
-                    created_at=trade_created_at,
-                )
+            if fee_pending:
+                expected_fee_order_id = str(broker_order_id or order.get("id") or "")
+                if is_oanda:
+                    history = await asyncio.to_thread(
+                        broker.fetch_order_fee_history,
+                        expected_fee_order_id,
+                        trade_symbol,
+                        stored_filled_quantity,
+                    )
+                    verified_order = _merge_authoritative_trade_history_fee(
+                        order,
+                        history or [],
+                        expected_order_id=expected_fee_order_id,
+                        stored_filled_quantity=stored_filled_quantity,
+                        symbol=trade_symbol,
+                    ) if history else None
+                    if verified_order is not None:
+                        order = verified_order
+                else:
+                    order = await _order_with_verified_trade_history_fee(
+                        trade_broker,
+                        order,
+                        symbol=trade_symbol,
+                        expected_order_id=expected_fee_order_id,
+                        stored_filled_quantity=stored_filled_quantity,
+                        created_at=trade_created_at,
+                    )
             async with SessionLocal() as db:
                 t = await db.get(Trade, trade_id, with_for_update=True)
                 if not t:

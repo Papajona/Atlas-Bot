@@ -1,6 +1,7 @@
 from __future__ import annotations
 from datetime import datetime, timezone
 from dataclasses import dataclass
+from decimal import Decimal
 from typing import Any
 import httpx
 
@@ -245,6 +246,97 @@ class OandaBroker:
         return {"id": str(order.get("id") or order_id), "status": status, "filled": filled,
                 "average": price, "price": price,
                 "clientOrderId": str((order.get("clientExtensions") or {}).get("id") or "")}
+
+    def fetch_order_fee_history(
+        self,
+        order_id: str,
+        symbol: str,
+        expected_filled_quantity: Any,
+    ) -> list[dict[str, Any]] | None:
+        """Return authoritative OANDA ORDER_FILL evidence for a fully filled practice order.
+
+        Missing transaction identity, order linkage, quantity, price, or fee denomination
+        returns None so the caller leaves the customer fee quarantined.
+        """
+        durable_order_id = str(order_id or "").strip()
+        if not durable_order_id:
+            return None
+        try:
+            expected = Decimal(str(expected_filled_quantity))
+        except (TypeError, ValueError, ArithmeticError):
+            return None
+        if not expected.is_finite() or expected <= 0:
+            return None
+
+        detail = self._request(
+            "GET",
+            f"/v3/accounts/{self.config.account_id}/orders/{durable_order_id}",
+        )
+        order = detail.get("order") or {}
+        if (
+            str(order.get("id") or "").strip() != durable_order_id
+            or str(order.get("state") or "").upper() != "FILLED"
+        ):
+            return None
+        transaction_id = str(order.get("fillingTransactionID") or "").strip()
+        if not transaction_id:
+            return None
+
+        tx_data = self._request(
+            "GET",
+            f"/v3/accounts/{self.config.account_id}/transactions/{transaction_id}",
+        )
+        transaction = tx_data.get("transaction") or {}
+        if (
+            str(transaction.get("id") or "").strip() != transaction_id
+            or str(transaction.get("type") or "").upper() != "ORDER_FILL"
+            or str(transaction.get("orderID") or "").strip() != durable_order_id
+            or str(transaction.get("instrument") or "").strip().upper()
+            != str(symbol or "").strip().upper()
+        ):
+            return None
+        try:
+            amount = abs(Decimal(str(transaction.get("units"))))
+            price = Decimal(str(transaction.get("price")))
+        except (TypeError, ValueError, ArithmeticError):
+            return None
+        if (
+            not amount.is_finite() or amount <= 0
+            or not price.is_finite() or price <= 0
+            or abs(amount - expected) > Decimal("0.000000001")
+        ):
+            return None
+
+        account_data = self.account()
+        account = account_data.get("account") or {}
+        fee_currency = str(account.get("currency") or "").strip().upper()
+        if not fee_currency:
+            return None
+        fee_total = Decimal("0")
+        observed_fee_component = False
+        for field in ("commission", "guaranteedExecutionFee"):
+            if field not in transaction or transaction[field] is None:
+                continue
+            try:
+                component = Decimal(str(transaction[field]))
+            except (TypeError, ValueError, ArithmeticError):
+                return None
+            if not component.is_finite() or component < 0:
+                return None
+            fee_total += component
+            observed_fee_component = True
+        if not observed_fee_component:
+            return None
+        return [{
+            "id": transaction_id,
+            "order": durable_order_id,
+            "amount": format(amount.normalize(), "f"),
+            "price": format(price.normalize(), "f"),
+            "fee": {
+                "cost": format(fee_total.normalize(), "f"),
+                "currency": fee_currency,
+            },
+        }]
 
     def resolve_unknown_order(self, client_order_id: str, known_transaction_id: str | None = None) -> dict[str, Any] | None:
         """Resolve an order after an ambiguous transport failure without resubmitting it.

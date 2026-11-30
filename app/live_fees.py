@@ -24,6 +24,9 @@ def split_symbol(symbol: str) -> tuple[str, str]:
     if "/" in pair:
         base, quote = pair.split("/", 1)
         return base.strip().upper(), quote.strip().upper()
+    if pair.count("_") == 1:
+        base, quote = pair.split("_", 1)
+        return base.strip().upper(), quote.strip().upper()
     return pair.strip().upper(), ""
 
 

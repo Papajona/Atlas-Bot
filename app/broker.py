@@ -183,6 +183,37 @@ class Broker:
                 return []
             return c.fetch_orders(symbol) if symbol else c.fetch_orders()
 
+    def fetch_my_trades(
+        self,
+        symbol: str,
+        since: int | None = None,
+        limit: int | None = None,
+        params: dict[str, Any] | None = None,
+    ) -> list[dict[str, Any]]:
+        """Fetch authenticated fills when the connected venue exposes that capability.
+
+        Unsupported history is an error, not an empty result: callers use this method
+        to prove a withheld fee has a complete order-matched fill history.
+        """
+        with self._read_lock:
+            client = self._c()
+            capabilities = getattr(client, "has", None)
+            fetcher = getattr(client, "fetch_my_trades", None)
+            if (
+                not isinstance(capabilities, dict)
+                or not capabilities.get("fetchMyTrades")
+                or not callable(fetcher)
+            ):
+                raise RuntimeError(
+                    f"{self.config.exchange_id} adapter does not support personal trade history"
+                )
+            rows = fetcher(symbol, since, limit, params or {})
+            if not isinstance(rows, list):
+                raise RuntimeError(
+                    f"{self.config.exchange_id} returned malformed personal trade history"
+                )
+            return rows
+
     def fetch_balance(self) -> dict[str, Any]:
         with self._read_lock:
             return self._c().fetch_balance()
