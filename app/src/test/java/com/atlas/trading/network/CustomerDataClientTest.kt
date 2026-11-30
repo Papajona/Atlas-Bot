@@ -59,6 +59,19 @@ class CustomerDataClientTest {
     }
 
     @Test
+    fun equityHistoryParserAcceptsBalanceBasedEquityForFundedCustomersWithoutTradingAccounts() {
+        val points = CustomerDataClient.parseEquityHistory(
+            JSONObject(
+                """{"points":[
+                    {"observed_at":"2026-11-30T10:00:00+00:00","equity":100.0,"currency":"USDT","valuation_source":"CUSTOMER_BALANCE_TOTAL"}
+                ]}"""
+            )
+        )
+        assertEquals(1, points.size)
+        assertEquals(100.0, points.single().equity, 0.000001)
+    }
+
+    @Test
     fun workspacePreferencesParserAppliesSafeChartDefaultsAndValidation() {
         val preferences = CustomerDataClient.parseWorkspacePreferences(
             JSONObject("""{"preferences":{"mobile_default_timeframe_days":7,"mobile_chart_crosshair_enabled":false}}""")
@@ -214,6 +227,47 @@ class CustomerDataClientTest {
     }
 
     @Test
+    fun allMarketsScannerCombinesCryptoForexAndCommodityQuotes() = runBlocking {
+        val server = MockWebServer()
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"display_name":"Customer"}"""))
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"equity":100.0,"cash_equity":100.0}"""))
+        server.enqueue(MockResponse().setResponseCode(200).setBody(
+            """{"results":[{"symbol":"BTC/USDT","price":65000.0,"signal":"WATCH"}]}"""
+        ))
+        server.enqueue(MockResponse().setResponseCode(200).setBody(
+            """{"results":[{"symbol":"EUR_USD","price":1.08,"signal":"WATCH"}]}"""
+        ))
+        server.enqueue(MockResponse().setResponseCode(200).setBody(
+            """{"results":[{"symbol":"XAU_USD","price":2300.0,"signal":"WATCH"}]}"""
+        ))
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"trades":[]}"""))
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"plan":{"name":"Free"}}"""))
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"points":[]}"""))
+        server.start()
+        try {
+            val snapshot = CustomerDataClient(server.url("/").toString())
+                .loadSnapshot("all-markets-token", scannerAssetClass = "all")
+
+            assertEquals(
+                listOf("BTC/USDT", "EUR_USD", "XAU_USD"),
+                snapshot.marketQuotes.map { it.symbol }
+            )
+            assertNull(snapshot.marketUnavailableReason)
+
+            val requests = (0 until 8).map { server.takeRequest() }
+            assertTrue(requests.all { it.getHeader("Authorization") == "Bearer all-markets-token" })
+            assertTrue(requests[2].path.orEmpty().contains("asset_class=crypto"))
+            assertTrue(requests[2].path.orEmpty().contains("exchange=binance"))
+            assertTrue(requests[3].path.orEmpty().contains("asset_class=forex"))
+            assertTrue(requests[3].path.orEmpty().contains("exchange=yfinance"))
+            assertTrue(requests[4].path.orEmpty().contains("asset_class=commodity"))
+            assertTrue(requests[4].path.orEmpty().contains("exchange=oanda"))
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
     fun mobilePaperOrderActionsUseOnlyAuthenticatedVirtualCustomerEndpoints() = runBlocking {
         val orderJson = """{"client_order_id":"android-paper-test","symbol":"BTC/USDT","side":"BUY","status":"SUBMITTED","order_type":"LIMIT","quantity":"0.001","filled_quantity":"0","remaining_quantity":"0.001","average_fill_price":null}"""
         val server = MockWebServer()
@@ -320,6 +374,8 @@ class CustomerDataClientTest {
         assertEquals("paper-1", orders.first().clientOrderId)
         assertEquals("0.01", orders.first().remainingQuantity)
         assertEquals("paper-2", orders.last().clientOrderId)
+        assertEquals("MARKET", orders.first().orderType)
+        assertEquals("LIMIT", orders.last().orderType)
         assertEquals("3200", orders.last().averageFillPrice)
     }
 
