@@ -23,9 +23,9 @@ def test_customer_profile_backfill_encrypts_auth_pii_and_checks_legacy_identity(
     assert "profile.email = email" in block
     assert "profile.display_name = name" in block
     assert "PENDING_IDENTITY_REVIEW" in block
-    assert "jwt_email_confirmed = (" in block
-    assert "jwt_email_unconfirmed = not jwt_email_confirmed" in block
-    assert 'claims.get("email_verified") is True' in block
+    assert '"email_confirmed_at" in claims' in block
+    assert 'and not bool(claims.get("email_confirmed_at"))' in block
+    assert '"email_verified") is True' not in block
     assert "needs_auth_identity = (" in block
     assert "or profile is None" in block
     assert "await _has_unmapped_legacy_customer_profile(db, uid)" in block
@@ -336,7 +336,7 @@ def test_customer_identity_backfill_avoids_name_only_auth_and_persists_review_qu
     assert "not str(profile.display_name or" not in customer
     assert '"email_confirmed_at" in claims' in customer
     assert 'and not bool(claims.get("email_confirmed_at"))' in customer
-    assert "or jwt_email_unconfirmed" in customer
+    assert "jwt_email_unconfirmed" in customer
     assert "await _quarantine_customer_identity_review(profile.id)" in customer
     assert "await db.commit()" not in customer
     assert 'profile.status = "PENDING_IDENTITY_REVIEW"' in quarantine
@@ -1219,7 +1219,7 @@ async def test_customer_api_rejects_pending_identity_after_legacy_conflict_clear
     assert subscription_calls == []
 
 
-def test_customer_auth_email_is_verified_when_jwt_omits_email_even_if_profile_has_stored_email(monkeypatch):
+def test_customer_auth_reuses_persisted_email_when_optional_jwt_claim_is_absent(monkeypatch):
     profile = SimpleNamespace(
         id=901,
         auth_user_id="existing-customer",
@@ -1280,12 +1280,13 @@ def test_customer_auth_email_is_verified_when_jwt_omits_email_even_if_profile_ha
 
     assert claims["sub"] == "existing-customer"
     assert returned is profile
-    assert auth_calls == ["verified-token"]
-    assert compared_emails == ["confirmed@example.test"]
+    assert auth_calls == []
+    assert compared_emails == ["stored@example.test"]
+    assert returned.email == "stored@example.test"
 
 
 
-def test_customer_auth_rechecks_existing_profile_when_jwt_confirmation_is_missing(monkeypatch):
+def test_customer_auth_rechecks_existing_profile_when_jwt_explicitly_marks_unconfirmed(monkeypatch):
     from fastapi import HTTPException
 
     profile = SimpleNamespace(
@@ -1313,6 +1314,7 @@ def test_customer_auth_rechecks_existing_profile_when_jwt_confirmation_is_missin
         return {
             "sub": "existing-unconfirmed-customer",
             "email": "stored@example.test",
+            "email_confirmed_at": None,
             "user_metadata": {},
         }
 

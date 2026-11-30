@@ -1052,7 +1052,16 @@ def scan() -> list[str]:
                             makefile=makefile_context,
                             procfile=procfile_context,
                         ):
-                            continue
+                            # Dotenv files can embed a second, explicit credential
+                            # assignment inside a quoted structured value, e.g.
+                            # WALLET_CONFIG="mnemonic: ...". Inspect that value;
+                            # unrelated unquoted prose remains outside assignment context.
+                            embedded_dotenv_value = (
+                                name.lower().startswith(".env")
+                                and _inside_quoted_literal(line, seed_match.start())
+                            )
+                            if not embedded_dotenv_value:
+                                continue
                         key_kind = _credential_key_kind(seed_match.group("key"))
                         if key_kind in {"mnemonic", "seed", "seedphrase", "recoveryphrase"}:
                             # A bare "seed" field is also commonly used for numeric

@@ -93,12 +93,12 @@ def test_secret_scanner_detects_credentials_in_docs_android_and_private_key_file
     # same marker must still be detected.
     exact_fixture = "ci-only-keystore-password"
     (tmp_path / "ci-fixture.yml").write_text(
-        "RELEASE_STORE_" + "PASSWORD=" + exact_fixture + "\n",
+        "RELEASE_STORE_" + "PASSWORD: " + exact_fixture + "\n",
         encoding="utf-8",
     )
     extended_fixture = "ci-only-rotated-value-that-is-not-an-approved-fixture-987654"
     (tmp_path / "fixture-marker.yml").write_text(
-        "RELEASE_STORE_" + "PASSWORD=" + extended_fixture + "\n",
+        "RELEASE_STORE_" + "PASSWORD: " + extended_fixture + "\n",
         encoding="utf-8",
     )
 
