@@ -120,9 +120,31 @@ class CustomerDataClient(
 
         val profile = profileResult.body?.let(::parseProfile)
         val portfolio = portfolioResult.body?.let(::parsePortfolio)
-        val quotes = marketResults.flatMap { result ->
-            result.body?.let(::parseMarketQuotes).orEmpty()
+        val feedResults = scannerQueries.zip(marketResults).map { (query, result) ->
+            val feedQuotes = result.body?.let(::parseMarketQuotes).orEmpty()
+            val failure = when {
+                result.body == null -> result.error ?: "feed response unavailable"
+                feedQuotes.isEmpty() -> "no verified quotes returned"
+                else -> null
+            }
+            Triple(query.first, feedQuotes, failure)
         }
+        val quotes = feedResults.flatMap { it.second }
+        val failedFeeds = feedResults.mapNotNull { feed ->
+            feed.third?.let { failure ->
+                val label = when (feed.first) {
+                    "crypto" -> "Crypto"
+                    "forex" -> "Forex"
+                    "commodity" -> "Commodities"
+                    else -> feed.first
+                }
+                "$label ($failure)"
+            }
+        }
+        val marketUnavailableReason = failedFeeds.takeIf { it.isNotEmpty() }?.joinToString(
+            separator = "; ",
+            prefix = if (quotes.isEmpty()) "No verified quotes from: " else "Partial market data. Unavailable feeds: "
+        )
         val recentTrades = recentTradesResult.body?.let(::parseRecentTrades).orEmpty()
         val equityHistory = equityHistoryResult.body?.let(::parseEquityHistory).orEmpty()
         Snapshot(
@@ -131,9 +153,7 @@ class CustomerDataClient(
             marketQuotes = quotes,
             profileUnavailableReason = if (profile == null) profileResult.error ?: "Customer profile unavailable" else null,
             portfolioUnavailableReason = if (portfolio == null) portfolioResult.error ?: "Portfolio unavailable" else null,
-            marketUnavailableReason = if (quotes.isEmpty()) {
-                marketResults.mapNotNull { it.error }.firstOrNull() ?: "Live market data unavailable"
-            } else null,
+            marketUnavailableReason = marketUnavailableReason,
             recentTrades = recentTrades,
             recentTradesUnavailableReason = if (recentTradesResult.body == null) {
                 recentTradesResult.error ?: "Recent trade history unavailable"
