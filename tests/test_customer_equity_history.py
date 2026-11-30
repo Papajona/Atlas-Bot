@@ -294,3 +294,74 @@ def test_customer_equity_snapshot_failure_uses_isolated_session(monkeypatch):
         "opened_snapshot_session": True,
         "closed_snapshot_session": True,
     }
+
+
+
+def test_funded_customer_without_trading_account_records_displayed_balance_equity(monkeypatch):
+    profile = SimpleNamespace(id=314)
+    captured = {"queries": 0, "snapshot": None}
+
+    class Result:
+        def scalar_one_or_none(self):
+            return None
+
+        def scalars(self):
+            return self
+
+        def all(self):
+            return []
+
+    class Database:
+        async def execute(self, _statement):
+            captured["queries"] += 1
+            return Result()
+
+    class Session:
+        async def __aenter__(self):
+            return Database()
+
+        async def __aexit__(self, *_args):
+            return False
+
+    async def get_customer(_authorization, _db, *, require_aal2):
+        assert require_aal2 is False
+        return profile, {"sub": "tenant-314"}
+
+    balance = {
+        "available": 75.0,
+        "total": 100.0,
+        "trading_reserved": 25.0,
+        "withdrawal_reserved": 0.0,
+        "available_exact": "75.000000",
+        "trading_reserved_exact": "25.000000",
+        "withdrawal_reserved_exact": "0.000000",
+        "total_exact": "100.000000",
+        "available_minor_units": 75000000,
+        "trading_reserved_minor_units": 25000000,
+        "withdrawal_reserved_minor_units": 0,
+        "minor_units_scale": 6,
+    }
+
+    async def customer_balance(_db, _customer_id, _currency):
+        return balance
+
+    async def record_snapshot(**kwargs):
+        captured["snapshot"] = kwargs
+        return True
+
+    monkeypatch.setattr(main, "SessionLocal", Session)
+    monkeypatch.setattr(main, "get_customer", get_customer)
+    monkeypatch.setattr(main, "customer_balance", customer_balance)
+    monkeypatch.setattr(main, "customer_balance_api", lambda value: value)
+    monkeypatch.setattr(main, "_record_customer_equity_snapshot_best_effort", record_snapshot)
+
+    response = asyncio.run(main.customer_portfolio("Bearer tenant-314-token"))
+
+    assert captured["queries"] == 3
+    assert response["equity"] == 100.0
+    assert captured["snapshot"] == {
+        "customer_id": 314,
+        "equity": 100.0,
+        "cash_equity": 75.0,
+        "valuation_source": "CUSTOMER_BALANCE_TOTAL",
+    }
