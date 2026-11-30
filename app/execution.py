@@ -914,8 +914,6 @@ async def _apply_reconciled_live_fee_basis(
     delta_fee = Decimal(str(fee_delta or 0))
     if not delta_fee.is_finite() or delta_fee < 0:
         raise ValueError("reconciled fee delta must be a finite non-negative amount")
-    if delta_fee == 0:
-        return
 
     rows = (await db.execute(
         select(StrategyOutcome)
@@ -1549,7 +1547,10 @@ async def _apply_fill_to_position(
 ):
     delta = max(0.0, new_filled - trade.filled_quantity)
     if delta <= 0 or fill_price <= 0:
-        if current_fill_fee_verified and Decimal(str(current_fill_fee or 0)) > 0:
+        if current_fill_fee_verified and (
+            bool(getattr(trade, "fee_reconciliation_pending", False))
+            or Decimal(str(current_fill_fee or 0)) > 0
+        ):
             await _apply_reconciled_live_fee_basis(
                 db, trade, Decimal(str(current_fill_fee))
             )
