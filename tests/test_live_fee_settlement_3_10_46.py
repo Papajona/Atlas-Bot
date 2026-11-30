@@ -1394,6 +1394,8 @@ def test_subset_verified_fee_snapshot_does_not_clear_prior_fee_quarantine():
     resolved = __import__("json").loads(trade.fee_reconciliation_provenance_json)
     assert resolved["status"] == "RESOLVED"
     assert resolved["resolution"]["source"] == "complete_broker_trade_history"
+    assert resolved["unresolved_observations"] == []
+    assert len(resolved["resolved_observations"]) == 2
 
 
 def test_authoritative_trade_history_fee_requires_exact_order_and_all_filled_quantity():
