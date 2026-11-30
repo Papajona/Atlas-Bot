@@ -203,7 +203,8 @@ def test_read_only_paper_runtime_does_not_attempt_benchmark_capture_queries():
     status = main[status_start:main.index('@app.delete("/api/customer/benchmark-captures")', status_start)]
     delete_start = main.index('@app.delete("/api/customer/benchmark-captures")')
     delete_route = main[delete_start:main.index('@app.post("/api/customer/strategy-lab/candidates")', delete_start)]
-    assert 'if not permissions["can_select"] or not permissions["can_delete"]:' in status
+    assert 'if not permissions["can_select"]:' in status
+    assert '"can_delete"' not in status
     assert '"status": "UNAVAILABLE"' in status
     assert 'if not permissions["can_delete"]:' in delete_route
     assert '"status": "SKIPPED_STORAGE_UNAVAILABLE"' in service
@@ -513,7 +514,7 @@ def test_benchmark_capture_status_get_does_not_run_global_expiry_purge():
         encoding="utf-8"
     )
     start = source.index('@app.get("/api/customer/benchmark-captures")')
-    end = source.index("\\n@app.", start + 1)
+    end = source.index("\n@app.", start + 1)
     route = source[start:end]
     assert "purge_expired_benchmark_captures" not in route
     assert '"can_delete"' not in route
