@@ -79,7 +79,7 @@ def test_integrated_migration_chain_is_linear_and_keeps_all_feature_revisions():
         migration = next(versions.glob(f"*{revision}.py")).read_text(encoding="utf-8")
         assert f'revision = "{revision}"' in migration
         assert f'down_revision = "{parent}"' in migration
-    assert expected_alembic_heads(versions) == {"0064_strategy_outcome_recent_index"}
+    assert expected_alembic_heads(versions) == {"0066_live_fee_reconciliation_provenance"}
 
 
 
@@ -106,3 +106,45 @@ def test_0066_fee_provenance_migration_preserves_existing_trade_rows():
     assert "nullable=False" in migration
     assert "def downgrade() -> None:" in migration
     assert "pass" in migration
+
+
+
+def test_0066_migration_adds_fee_provenance_to_an_existing_trades_table():
+    import importlib.util
+
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+    from sqlalchemy import create_engine, inspect, text
+
+    migration_path = (
+        ROOT / "alembic" / "versions" / "0066_live_fee_reconciliation_provenance.py"
+    )
+    spec = importlib.util.spec_from_file_location("atlas_migration_0066_test", migration_path)
+    assert spec is not None and spec.loader is not None
+    migration = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(migration)
+
+    engine = create_engine("sqlite://")
+    try:
+        with engine.begin() as connection:
+            connection.execute(text(
+                "CREATE TABLE trades (id INTEGER PRIMARY KEY, client_order_id TEXT NOT NULL)"
+            ))
+            connection.execute(text(
+                "INSERT INTO trades (id, client_order_id) VALUES (1, 'pre-migration-order')"
+            ))
+            context = MigrationContext.configure(connection)
+            with Operations.context(context):
+                migration.upgrade()
+
+            columns = {
+                column["name"]: column
+                for column in inspect(connection).get_columns("trades")
+            }
+            assert "fee_reconciliation_provenance_json" in columns
+            assert columns["fee_reconciliation_provenance_json"]["nullable"] is False
+            assert connection.execute(text(
+                "SELECT fee_reconciliation_provenance_json FROM trades WHERE id = 1"
+            )).scalar_one() == "{}"
+    finally:
+        engine.dispose()

@@ -573,7 +573,7 @@ def test_later_verified_fee_snapshot_charges_only_unsettled_authoritative_delta(
     assert trade.fee == Decimal("0")
 
     delta, cumulative, quality, _note = execution._prepare_live_fee(
-        trade, {"fee": {"currency": "USDT", "cost": "0.25"}},
+        trade, {"fee": {"currency": "USDT", "cost": "0.25"}, "_atlas_fee_history_complete": True},
         0.1, 60000, taker_bps=5.5
     )
     assert quality == "exact"

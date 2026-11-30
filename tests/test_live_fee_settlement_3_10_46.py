@@ -329,7 +329,7 @@ def test_verified_cumulative_fee_repairs_first_partial_fill_fee_quarantine():
 
             fee_delta, cumulative_fee, quality, _note = execution._prepare_live_fee(
                 trade,
-                {"fee": {"currency": "USDT", "cost": "0.20"}},
+                {"fee": {"currency": "USDT", "cost": "0.20"}, "_atlas_fee_history_complete": True},
                 0.2,
                 100,
             )
@@ -1075,7 +1075,7 @@ def test_recovered_entry_fee_settles_before_first_close_outcome_exists():
 
             delta, cumulative, quality, note = execution._prepare_live_fee(
                 entry,
-                {"fee": {"currency": "USDT", "cost": "0.10"}},
+                {"fee": {"currency": "USDT", "cost": "0.10"}, "_atlas_fee_history_complete": True},
                 1.0,
                 100.0,
             )
@@ -1424,6 +1424,7 @@ def test_later_verified_cumulative_fee_restores_open_position_fee_basis():
                     "remaining": 0,
                     "average": 100,
                     "fee": {"currency": "USDT", "cost": "0.20"},
+                    "_atlas_fee_history_complete": True,
                 },
             )
             await db.commit()
@@ -1679,6 +1680,7 @@ def test_zero_fee_authoritative_snapshot_restores_open_position_basis():
                     "remaining": 0,
                     "average": 100,
                     "fee": {"currency": "USDT", "cost": "0"},
+                    "_atlas_fee_history_complete": True,
                 },
             )
             await db.commit()
@@ -1933,6 +1935,7 @@ def test_authoritative_trade_history_fee_requires_exact_order_and_all_filled_qua
     enriched = execution._merge_authoritative_trade_history_fee(
         order, history, expected_order_id="order-history-1",
         stored_filled_quantity="0.3",
+        symbol="BTC/USDT",
     )
     assert enriched is not None
     assert enriched["_atlas_fee_history_complete"] is True
@@ -1942,11 +1945,128 @@ def test_authoritative_trade_history_fee_requires_exact_order_and_all_filled_qua
     incomplete = execution._merge_authoritative_trade_history_fee(
         order, history[:1], expected_order_id="order-history-1",
         stored_filled_quantity="0.3",
+        symbol="BTC/USDT",
     )
     wrong_order = execution._merge_authoritative_trade_history_fee(
         order, [{**history[0], "order": "another-order"}],
         expected_order_id="order-history-1",
         stored_filled_quantity="0.3",
+        symbol="BTC/USDT",
     )
     assert incomplete is None
     assert wrong_order is None
+
+
+
+def test_authoritative_trade_history_converts_each_base_fee_at_its_own_fill_price():
+    order = {"id": "base-fee-order", "status": "closed", "filled": "0.3", "average": "150"}
+    history = [
+        {
+            "id": "base-fill-1",
+            "order": "base-fee-order",
+            "amount": "0.1",
+            "price": "100",
+            "fee": {"currency": "BTC", "cost": "0.001"},
+        },
+        {
+            "id": "base-fill-2",
+            "order": "base-fee-order",
+            "amount": "0.2",
+            "price": "200",
+            "fee": {"currency": "BTC", "cost": "0.001"},
+        },
+    ]
+    enriched = execution._merge_authoritative_trade_history_fee(
+        order, history, expected_order_id="base-fee-order",
+        stored_filled_quantity="0.3", symbol="BTC/USDT",
+    )
+    assert enriched is not None
+    assert enriched["fees"] == [{"cost": "0.3", "currency": "USDT"}]
+
+    missing_price = execution._merge_authoritative_trade_history_fee(
+        order,
+        [{key: value for key, value in history[0].items() if key != "price"}, history[1]],
+        expected_order_id="base-fee-order",
+        stored_filled_quantity="0.3",
+        symbol="BTC/USDT",
+    )
+    assert missing_price is None
+
+
+def test_authoritative_trade_history_rejects_snapshot_order_id_mismatch():
+    order = {"id": "different-order", "status": "closed", "filled": "0.1"}
+    history = [{
+        "id": "fill-for-persisted-order",
+        "order": "persisted-order",
+        "amount": "0.1",
+        "fee": {"currency": "USDT", "cost": "0.03"},
+    }]
+    assert execution._merge_authoritative_trade_history_fee(
+        order, history, expected_order_id="persisted-order",
+        stored_filled_quantity="0.1", symbol="BTC/USDT",
+    ) is None
+
+
+def test_fee_history_does_not_certify_until_terminal_history_window_is_exhausted():
+    from types import SimpleNamespace
+
+    calls = []
+
+    class FakeBroker:
+        config = SimpleNamespace(exchange_id="bybit")
+
+        def fetch_my_trades(self, symbol, since=None, limit=None, params=None):
+            calls.append((symbol, since, limit, params))
+            if len(calls) == 1:
+                return [{
+                    "id": "fill-1", "order": "later-filled-order", "timestamp": 1000,
+                    "amount": "0.1", "fee": {"currency": "USDT", "cost": "0.01"},
+                }]
+            if len(calls) == 2:
+                return [{
+                    "id": "fill-2", "order": "later-filled-order", "timestamp": 1001,
+                    "amount": "0.1", "fee": {"currency": "USDT", "cost": "0.02"},
+                }]
+            return []
+
+    order = {
+        "id": "later-filled-order", "status": "closed", "filled": "0.1",
+        "timestamp": 1000, "symbol": "BTC/USDT",
+    }
+    result = asyncio.run(
+        execution._order_with_verified_trade_history_fee(
+            FakeBroker(), order, symbol="BTC/USDT",
+            expected_order_id="later-filled-order",
+            stored_filled_quantity="0.1", page_limit=1, max_pages=4,
+        )
+    )
+    assert result is order
+    assert "_atlas_fee_history_complete" not in result
+    assert len(calls) == 3
+
+
+def test_fee_history_max_page_limit_never_certifies_a_partial_history_window():
+    from types import SimpleNamespace
+
+    class FakeBroker:
+        config = SimpleNamespace(exchange_id="bybit")
+
+        def fetch_my_trades(self, symbol, since=None, limit=None, params=None):
+            return [{
+                "id": "fill-1", "order": "capped-history-order", "timestamp": 1000,
+                "amount": "0.1", "fee": {"currency": "USDT", "cost": "0.01"},
+            }]
+
+    order = {
+        "id": "capped-history-order", "status": "closed",
+        "filled": "0.1", "timestamp": 1000,
+    }
+    result = asyncio.run(
+        execution._order_with_verified_trade_history_fee(
+            FakeBroker(), order, symbol="BTC/USDT",
+            expected_order_id="capped-history-order",
+            stored_filled_quantity="0.1", page_limit=1, max_pages=1,
+        )
+    )
+    assert result is order
+    assert "_atlas_fee_history_complete" not in result
