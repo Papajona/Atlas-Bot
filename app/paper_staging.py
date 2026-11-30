@@ -271,6 +271,8 @@ async def _paper_runtime_preflight() -> dict[str, Any]:
     """All independent gates must pass before this service accepts any paper request."""
     if not bool(getattr(settings, "customer_totp_required", True)):
         return {"status": "BLOCKED", "reason": "CUSTOMER_TOTP_REQUIREMENT_DISABLED"}
+    if not bool(getattr(settings, "customer_paper_shared_database_enabled", False)):
+        return {"status": "BLOCKED", "reason": "CUSTOMER_PAPER_SHARED_DATABASE_DISABLED"}
     try:
         _paper_feature_flags()
     except HTTPException:
