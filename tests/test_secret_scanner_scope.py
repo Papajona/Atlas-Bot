@@ -22,10 +22,10 @@ def test_secret_scanner_allows_github_secret_references_but_flags_literal_values
     private_key_reference = "$" + "{{ secrets." + "RELEASE_PRIVATE_KEY }}"
     hardcoded_token = "qZ7mP2xR8vN4" + "kL9sT5yW3uJ6cA0dF1hG"
     workflow = (
-        "API_TOKEN: " + reference + "\\n"
-        + "PASSWORD: " + password_reference + "\\n"
-        + "PRIVATE_KEY: " + private_key_reference + "\\n"
-        + "BACKUP_API_TOKEN: " + hardcoded_token + "\\n"
+        "API_TOKEN: " + reference + "\n"
+        + "PASSWORD: " + password_reference + "\n"
+        + "PRIVATE_KEY: " + private_key_reference + "\n"
+        + "BACKUP_API_TOKEN: " + hardcoded_token + "\n"
     )
     (tmp_path / "workflow.yml").write_text(workflow, encoding="utf-8")
     monkeypatch.setattr(check_no_secrets, "ROOT", tmp_path)
