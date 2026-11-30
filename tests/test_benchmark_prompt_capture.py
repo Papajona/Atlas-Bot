@@ -232,6 +232,66 @@ def test_benchmark_capture_status_marks_success_available_for_the_ui():
 @pytest.mark.asyncio
 @pytest.mark.skipif(
     not os.getenv("ATLAS_POSTGRES_URL"),
+    reason="requires PostgreSQL transaction/savepoint semantics (ATLAS_POSTGRES_URL)",
+)
+async def test_postgres_benchmark_permission_probe_failure_does_not_abort_strategy_save(monkeypatch):
+    """A failed optional capture probe must not poison the strategy's outer transaction."""
+    from sqlalchemy import text
+    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+    from app import benchmark_capture
+
+    engine = create_async_engine(
+        os.environ["ATLAS_POSTGRES_URL"],
+        connect_args={"statement_cache_size": 0},
+    )
+    sessions = async_sessionmaker(engine, expire_on_commit=False)
+    try:
+        async with sessions() as db:
+            await db.execute(
+                text("CREATE TEMP TABLE atlas_strategy_save_probe (id integer PRIMARY KEY)")
+            )
+
+            async def failing_permission_probe(session):
+                # PostgreSQL marks the current transaction failed on division by zero.
+                await session.execute(text("SELECT 1 / 0"))
+                raise AssertionError("the PostgreSQL query should have failed")
+
+            monkeypatch.setattr(
+                benchmark_capture,
+                "benchmark_capture_permissions",
+                failing_permission_probe,
+            )
+            result = await benchmark_capture.capture_strategy_prompt(
+                db,
+                customer_id=314,
+                prompt="A volatility breakout with a defined stop and risk budget.",
+                native_output={"strategy": {"family": "TREND"}},
+                asset="crypto",
+                symbol="BTC/USDT",
+                exchange="binance",
+                timeframe="1h",
+            )
+
+            assert result == {"status": "SKIPPED_STORAGE_UNAVAILABLE"}
+
+            # The caller can still persist its strategy candidate and commit the
+            # same transaction after the non-essential capture query has failed.
+            await db.execute(
+                text("INSERT INTO atlas_strategy_save_probe (id) VALUES (1)")
+            )
+            await db.commit()
+            assert (
+                await db.execute(text("SELECT id FROM atlas_strategy_save_probe"))
+            ).scalar_one() == 1
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.postgres
+@pytest.mark.asyncio
+@pytest.mark.skipif(
+    not os.getenv("ATLAS_POSTGRES_URL"),
     reason="requires migrated PostgreSQL (ATLAS_POSTGRES_URL)",
 )
 async def test_postgres_concurrent_benchmark_capture_enforces_twenty_per_24_hours(monkeypatch):
