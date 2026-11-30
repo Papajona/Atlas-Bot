@@ -33,6 +33,17 @@ def upgrade() -> None:
             ),
             schema=schema,
         )
+    if "fee_reconciliation_retryable" not in columns:
+        op.add_column(
+            "trades",
+            sa.Column(
+                "fee_reconciliation_retryable",
+                sa.Boolean(),
+                nullable=False,
+                server_default=sa.true(),
+            ),
+            schema=schema,
+        )
 
 
 def downgrade() -> None:
