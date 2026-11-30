@@ -115,7 +115,7 @@ async def _recent_completed_trade_returns(db, customer_id: int | None, limit: in
     if limit <= 0:
         return []
     query = (
-        select(StrategyOutcome.trade_id)
+        select(StrategyOutcome)
         .where(StrategyOutcome.lifecycle_status == "CLOSED")
         .where(StrategyOutcome.trade_id.is_not(None))
         .order_by(StrategyOutcome.created_at.desc(), StrategyOutcome.id.desc())
@@ -126,11 +126,9 @@ async def _recent_completed_trade_returns(db, customer_id: int | None, limit: in
     else:
         query = query.where(StrategyOutcome.customer_id == customer_id)
 
-    candidate_rows = (await db.execute(query)).all()
+    candidate_rows = (await db.execute(query)).scalars().all()
     trade_ids = list(dict.fromkeys(
-        int(row[0] if isinstance(row, tuple) else row.trade_id)
-        for row in candidate_rows
-        if (row[0] if isinstance(row, tuple) else row.trade_id) is not None
+        int(row.trade_id) for row in candidate_rows if row.trade_id is not None
     ))
     if not trade_ids:
         return []
