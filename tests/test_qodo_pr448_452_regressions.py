@@ -1,5 +1,6 @@
 import asyncio
 import json
+import pytest
 from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
@@ -351,7 +352,7 @@ def test_paper_customer_access_fails_closed_while_legacy_auth_references_remain(
         source.index("async def _paper_state_guard")
     ]
     assert 'op("!~*")' in gate
-    assert 'op("GLOB")' in gate
+    assert 'op("NOT GLOB")' in gate
     assert ".limit(1)" in gate
     assert '"has_stored_email"' in gate
     assert 'status = str(row.status or "").upper()' in gate
