@@ -231,3 +231,17 @@ def test_query_window_requires_timezone_and_provider_is_restricted():
         build_query("'; DROP TABLE withdrawals;--", start, end)
     with pytest.raises(ValueError, match="UTC offset"):
         parse_utc("2026-10-14T00:00:00", "start")
+
+
+
+def test_provider_reconciliation_default_schema_revision_matches_fee_provenance_head():
+    verifier = Path("scripts/verify_provider_ledger_reconciliation.py").read_text(
+        encoding="utf-8"
+    )
+    workflow = Path(".github/workflows/provider-ledger-reconciliation.yml").read_text(
+        encoding="utf-8"
+    )
+    assert '--expected-revision", default="0065_live_fee_reconciliation_provenance"' in verifier
+    assert "--expected-revision 0065_live_fee_reconciliation_provenance" in workflow
+    assert "0064_strategy_outcome_recent_index" not in verifier
+    assert "0064_strategy_outcome_recent_index" not in workflow
