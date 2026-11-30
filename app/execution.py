@@ -894,19 +894,24 @@ def _prepare_live_fee(trade: Trade, order: dict[str, Any], filled: float, fill_p
             "fee_total_quote": str(observed_cumulative),
             "fee_entries": safe_fee_entries,
         }
+        resolved_observations = provenance.get("resolved_observations", [])
+        if not isinstance(resolved_observations, list):
+            resolved_observations = []
         provenance["resolved_observations"] = (
-            provenance.get("resolved_observations", []) + observations
+            resolved_observations + observations
         )[-20:]
         provenance["unresolved_observations"] = []
-        trade.fee_reconciliation_provenance_json = json.dumps(
-            provenance, sort_keys=True, separators=(",", ":"), default=str
-        )
 
     # A pending record is cleared only after the full broker history helper has
     # verified that every executed unit is represented by fee-denominated fills.
     trade.fee_reconciliation_pending = False
     trade.fee_reconciliation_retryable = False
     provenance["retryable"] = False
+    if pending_fee:
+        provenance["status"] = "RESOLVED"
+    trade.fee_reconciliation_provenance_json = json.dumps(
+        provenance, sort_keys=True, separators=(",", ":"), default=str
+    )
     cum = max(observed_cumulative, prev).quantize(
         Decimal("0.000001"), rounding=ROUND_HALF_EVEN
     )
