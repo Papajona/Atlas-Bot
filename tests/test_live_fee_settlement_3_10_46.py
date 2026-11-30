@@ -98,7 +98,7 @@ def test_missing_fee_data_is_estimated_but_withheld_until_authoritative_true_up(
 
             exact, final_total, final_quality, final_note = execution._prepare_live_fee(
                 t,
-                {"fee": {"currency": "USDT", "cost": "3.30"}},
+                {"fee": {"currency": "USDT", "cost": "3.30"}, "_atlas_fee_history_complete": True},
                 0.1,
                 60000,
             )
@@ -1184,7 +1184,7 @@ def test_pending_add_on_filled_after_close_order_creation_keeps_closed_return_un
 
             close_delta, cumulative, quality, note = execution._prepare_live_fee(
                 closing,
-                {"fee": {"currency": "USDT", "cost": "0.02"}},
+                {"fee": {"currency": "USDT", "cost": "0.02"}, "_atlas_fee_history_complete": True},
                 1.5,
                 110.0,
             )
@@ -1257,7 +1257,7 @@ def test_recovered_add_on_fee_uses_lifecycle_anchor_when_order_id_precedes_entry
 
             delta, cumulative, quality, note = execution._prepare_live_fee(
                 add_on,
-                {"fee": {"currency": "USDT", "cost": "0.05"}},
+                {"fee": {"currency": "USDT", "cost": "0.05"}, "_atlas_fee_history_complete": True},
                 0.5,
                 100.0,
             )
@@ -1357,7 +1357,7 @@ def test_pending_order_anchored_to_new_lifecycle_does_not_invalidate_old_closed_
 
             delta, cumulative, quality, note = execution._prepare_live_fee(
                 old_close,
-                {"fee": {"currency": "USDT", "cost": "0.02"}},
+                {"fee": {"currency": "USDT", "cost": "0.02"}, "_atlas_fee_history_complete": True},
                 1.0,
                 110.0,
             )
@@ -2070,3 +2070,145 @@ def test_fee_history_max_page_limit_never_certifies_a_partial_history_window():
     )
     assert result is order
     assert "_atlas_fee_history_complete" not in result
+
+
+
+def test_authoritative_trade_history_accepts_zero_fee_without_currency():
+    order = {
+        "id": "zero-fee-currency-order",
+        "status": "closed",
+        "filled": "0.2",
+    }
+    history = [
+        {
+            "id": "zero-fee-fill",
+            "order": "zero-fee-currency-order",
+            "amount": "0.1",
+            "fee": {"cost": "0", "currency": None},
+        },
+        {
+            "id": "charged-fill",
+            "order": "zero-fee-currency-order",
+            "amount": "0.1",
+            "fee": {"cost": "0.02", "currency": "USDT"},
+        },
+    ]
+    enriched = execution._merge_authoritative_trade_history_fee(
+        order,
+        history,
+        expected_order_id="zero-fee-currency-order",
+        stored_filled_quantity="0.2",
+        symbol="BTC/USDT",
+    )
+    assert enriched is not None
+    assert enriched["fees"] == [{"cost": "0.02", "currency": "USDT"}]
+
+
+def test_same_timestamp_repeated_full_page_certifies_when_all_fills_are_accounted():
+    from types import SimpleNamespace
+
+    calls = []
+
+    class SameTimestampBroker:
+        config = SimpleNamespace(exchange_id="bybit")
+
+        def fetch_my_trades(self, symbol, since=None, limit=None, params=None):
+            calls.append((symbol, since, limit, params))
+            return [
+                {
+                    "id": "same-time-fill-1",
+                    "order": "same-time-order",
+                    "timestamp": 1_800_000_000_000,
+                    "amount": "0.05",
+                    "fee": {"currency": "USDT", "cost": "0.01"},
+                },
+                {
+                    "id": "same-time-fill-2",
+                    "order": "same-time-order",
+                    "timestamp": 1_800_000_000_000,
+                    "amount": "0.05",
+                    "fee": {"currency": "USDT", "cost": "0.02"},
+                },
+            ]
+
+    order = {
+        "id": "same-time-order",
+        "status": "closed",
+        "filled": "0.1",
+        "timestamp": 1_800_000_000_000,
+    }
+    enriched = asyncio.run(
+        execution._order_with_verified_trade_history_fee(
+            SameTimestampBroker(),
+            order,
+            symbol="BTC/USDT",
+            expected_order_id="same-time-order",
+            stored_filled_quantity="0.1",
+            page_limit=2,
+            max_pages=5,
+        )
+    )
+    assert enriched["_atlas_fee_history_complete"] is True
+    assert enriched["fees"] == [{"cost": "0.03", "currency": "USDT"}]
+    # The repeated inclusive page is not skipped; it proves the same stable IDs
+    # already account for the order's entire persisted fill quantity.
+    assert len(calls) == 2
+    assert calls[0][1] == calls[1][1]
+
+
+def test_oanda_verified_fill_transaction_supplies_missing_normalized_quantity():
+    from app.execution import _merge_verified_oanda_fee_history
+
+    order = {
+        "id": "77",
+        "status": "closed",
+        "filled": 0,
+        "average": 0,
+        "price": 0,
+        "_atlas_filled_quantity_reported": False,
+    }
+    history = [{
+        "id": "91",
+        "order": "77",
+        "amount": "100",
+        "price": "1.1",
+        "fee": {"cost": "0.25", "currency": "USD"},
+    }]
+    enriched = _merge_verified_oanda_fee_history(
+        order,
+        history,
+        expected_order_id="77",
+        stored_filled_quantity="100",
+        symbol="EUR_USD",
+    )
+    assert enriched is not None
+    assert enriched["filled"] == pytest.approx(100)
+    assert enriched["average"] == pytest.approx(1.1)
+    assert enriched["_atlas_fee_history_complete"] is True
+    assert enriched["fees"] == [{"cost": "0.25", "currency": "USD"}]
+
+
+def test_oanda_verified_fill_rejects_explicit_conflicting_order_quantity():
+    from app.execution import _merge_verified_oanda_fee_history
+
+    order = {
+        "id": "77",
+        "status": "closed",
+        "filled": 80,
+        "average": 1.1,
+        "_atlas_filled_quantity_reported": True,
+    }
+    history = [{
+        "id": "91",
+        "order": "77",
+        "amount": "100",
+        "price": "1.1",
+        "fee": {"cost": "0.25", "currency": "USD"},
+    }]
+    assert _merge_verified_oanda_fee_history(
+        order,
+        history,
+        expected_order_id="77",
+        stored_filled_quantity="100",
+        symbol="EUR_USD",
+    ) is None

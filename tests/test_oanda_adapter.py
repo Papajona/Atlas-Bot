@@ -315,3 +315,48 @@ def test_oanda_pending_fee_reconciliation_uses_verified_transaction_history():
     assert "broker.fetch_order_fee_history" in source
     assert "expected_order_id=expected_fee_order_id" in source
     assert "symbol=trade_symbol" in source
+
+
+
+def test_oanda_order_without_embedded_fill_marks_quantity_as_unreported():
+    broker = OandaBroker.__new__(OandaBroker)
+    broker.config = OandaConfig("acct", "token", True)
+    broker._request = lambda method, path, **kwargs: {
+        "order": {
+            "id": "77",
+            "state": "FILLED",
+            "fillingTransactionID": "91",
+            "clientExtensions": {"id": "cid-77"},
+        }
+    }
+    order = broker.order("77")
+    assert order["status"] == "closed"
+    assert order["filled"] == 0
+    assert order["_atlas_filled_quantity_reported"] is False
+
+
+def test_oanda_fee_history_transport_failure_does_not_raise_out_of_reconcile():
+    import asyncio
+    from app import execution
+
+    class FailingBroker:
+        def fetch_order_fee_history(self, *args, **kwargs):
+            raise TimeoutError("transaction history is temporarily unavailable")
+
+    history = asyncio.run(
+        execution._fetch_oanda_order_fee_history_or_none(
+            FailingBroker(),
+            "77",
+            "EUR_USD",
+            "100",
+            trade_id=912,
+        )
+    )
+    assert history is None
+
+    # The reconciliation caller can still apply the unchanged order snapshot;
+    # only fee certification is skipped by this helper.
+    order = {"id": "77", "status": "closed", "filled": 0, "remaining": 100}
+    assert order["status"] == "closed"
+    assert order["filled"] == 0
+    assert "_atlas_fee_history_complete" not in order

@@ -1575,3 +1575,13 @@ def test_cloud_sql_dump_accepts_quoted_column_named_set_config_with_parenthesize
         encoding="utf-8",
     )
     assert inspect_import_dump(dump)["status"] == "PASS"
+
+
+
+def test_restore_runbook_has_one_authoritative_executor_audit_and_payout_sequence():
+    runbook = Path("RUNBOOK.md").read_text(encoding="utf-8")
+    assert runbook.count("The executor verifies the source object's generation, provider checksum, Supabase log correlation and locked retention") == 1
+    assert runbook.count("After the Supabase backup restore or the Cloud SQL post-import migration/schema steps, run `Audit restored staging database` manually from `main`.") == 1
+    assert runbook.count("For payout statement matching, upload a provider-generated, appropriately filtered CSV") == 1
+    assert runbook.count("Revision `0059_research_integrity_controls` originally creates the internal `atlas_ledger_trigger_owner`") == 1
+    assert runbook.index("1. Record the original Supabase source project/database") < runbook.index("5. Apply the repository Alembic chain with")
