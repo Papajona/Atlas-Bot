@@ -520,3 +520,29 @@ def test_0070_upgrade_is_idempotent_after_forward_only_downgrade():
             assert preserved == '{"status":"PENDING"}'
     finally:
         engine.dispose()
+
+def test_live_fee_provenance_migration_supports_offline_sql_generation():
+    import importlib.util
+    import io
+
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+
+    migration_path = (
+        ROOT / "alembic" / "versions" / "0070_live_fee_reconciliation_provenance.py"
+    )
+    spec = importlib.util.spec_from_file_location("atlas_migration_0070_offline_test", migration_path)
+    migration = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(migration)
+
+    output = io.StringIO()
+    context = MigrationContext.configure(
+        dialect_name="postgresql",
+        opts={"as_sql": True, "output_buffer": output},
+    )
+    with Operations.context(context):
+        migration.upgrade()
+
+    sql = output.getvalue()
+    assert "ALTER TABLE trades ADD COLUMN fee_reconciliation_provenance_json" in sql
+    assert "DEFAULT '{}' NOT NULL" in sql
