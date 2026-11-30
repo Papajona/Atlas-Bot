@@ -4055,10 +4055,15 @@ async def get_customer(
     )).scalar_one_or_none()
 
     email = str(claims.get("email") or "").strip().lower()[:320]
-    jwt_email_unconfirmed = (
-        ("email_confirmed_at" in claims and not bool(claims.get("email_confirmed_at")))
-        or claims.get("email_verified") is False
+    # A signed JWT is sufficient only when it carries positive confirmation
+    # evidence. Supabase tokens commonly omit these optional claims; in that
+    # case, verify the authoritative Auth user rather than inferring confirmation
+    # from an email string or a previously stored profile value.
+    jwt_email_confirmed = (
+        bool(str(claims.get("email_confirmed_at") or "").strip())
+        or claims.get("email_verified") is True
     )
+    jwt_email_unconfirmed = not jwt_email_confirmed
     metadata = claims.get("user_metadata") if isinstance(claims.get("user_metadata"), dict) else {}
     name = str(metadata.get("full_name") or metadata.get("name") or "").strip()[:160]
 
@@ -4070,10 +4075,9 @@ async def get_customer(
         email = email or str(profile.email or "").strip().lower()[:320]
         name = name or str(profile.display_name or "").strip()[:160]
 
-    # Keyless Edge provisioning leaves encrypted PII empty. Verify Auth and
-    # backfill the email when the existing profile has no encrypted email.
-    # A JWT email is rejected only when the token explicitly marks it unconfirmed;
-    # an absent optional confirmation claim does not force an Auth request.
+    # Existing encrypted profile data does not prove the Auth email is still
+    # confirmed. A JWT fast path is allowed only with explicit positive
+    # confirmation evidence; omitted optional claims require the Auth API.
     needs_auth_identity = (
         jwt_email_unconfirmed
         or profile is None
