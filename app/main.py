@@ -4063,9 +4063,9 @@ async def get_customer(
         name = name or str(profile.display_name or "").strip()[:160]
 
     # Keyless Edge provisioning leaves encrypted PII empty. Verify Auth and
-    # backfill the email when the existing profile has no encrypted email.
-    # Every Auth-backed identity lookup or email backfill requires a confirmed
-    # Auth email; active profiles with an already-persisted email avoid this call.
+    # backfill the email when the existing profile has no encrypted email. A JWT
+    # with a missing email or confirmation claim also requires this Auth check,
+    # even when an older encrypted profile email is already present.
     needs_auth_identity = (
         jwt_email_missing
         or jwt_email_unconfirmed
