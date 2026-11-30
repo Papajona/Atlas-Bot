@@ -102,5 +102,7 @@ def test_live_fee_migration_adds_bounded_retryability_to_existing_trade_rows():
     ).read_text(encoding="utf-8")
     assert "fee_reconciliation_provenance_json" in migration
     assert "fee_reconciliation_retryable" in migration
-    assert "server_default=sa.true()" in migration
+    assert "server_default=sa.false()" in migration
+    assert "fee_reconciliation_retryable = TRUE" in migration
+    assert "WHERE fee_reconciliation_pending = TRUE" in migration
     assert "nullable=False" in migration
