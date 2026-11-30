@@ -1061,8 +1061,11 @@ async def _apply_reconciled_live_fee_basis(
             continue
         if str(getattr(row, "lifecycle_status", "")).upper() != "CLOSED":
             entry_id = int(row.trade_id)
+            # This path is specifically for a later fee reported against an
+            # earlier partial closing order. Entry-order corrections are already
+            # represented on the final row through its own allocation.
             aggregate_fee_adjustments[entry_id] = (
-                aggregate_fee_adjustments.get(entry_id, Decimal("0")) + entry_add + close_add
+                aggregate_fee_adjustments.get(entry_id, Decimal("0")) + close_add
             )
         meta = _metadata(row)
         try:
