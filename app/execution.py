@@ -4009,11 +4009,15 @@ def _merge_authoritative_trade_history_fee(
         ).strip()
         if fill_order_id != order_id:
             continue
-        fill_id = str(fill.get("id") or "")
-        if fill_id and fill_id in seen_fill_ids:
+        fill_id = str(fill.get("id") or "").strip()
+        # A matching trade without a stable ID cannot be deduplicated across
+        # inclusive history pages. Do not certify an incomplete/ambiguous fee
+        # history or clear a previously withheld customer fee from that data.
+        if not fill_id:
+            return None
+        if fill_id in seen_fill_ids:
             continue
-        if fill_id:
-            seen_fill_ids.add(fill_id)
+        seen_fill_ids.add(fill_id)
         try:
             raw_amount = fill.get("amount")
             if raw_amount is None:

@@ -1884,6 +1884,41 @@ def test_trade_history_fee_requires_complete_order_matched_fills_in_one_currency
     assert mixed_currency is None
 
 
+def test_unidentified_trade_history_fill_cannot_be_marked_complete():
+    from types import SimpleNamespace
+
+    order = {"id": "missing-fill-id-order", "filled": "0.3"}
+    history = [{
+        "order": "missing-fill-id-order",
+        "amount": "0.3",
+        "fee": {"cost": "0.06", "currency": "USDT"},
+    }]
+
+    assert execution._merge_authoritative_trade_history_fee(
+        order, history, expected_order_id="missing-fill-id-order"
+    ) is None
+
+    class FakeBroker:
+        cfg = SimpleNamespace(exchange_id="bybit")
+
+        def fetch_my_trades(self, symbol, since=None, limit=None, params=None):
+            return history
+
+    result = asyncio.run(
+        execution._order_with_verified_trade_history_fee(
+            FakeBroker(),
+            order,
+            symbol="BTC/USDT",
+            expected_order_id="missing-fill-id-order",
+            stored_filled_quantity="0.3",
+            page_limit=100,
+            max_pages=2,
+        )
+    )
+    assert result is order
+    assert "_atlas_fee_history_complete" not in result
+
+
 def test_fee_history_pages_from_order_time_until_full_order_quantity_is_covered():
     from datetime import datetime, timezone
     from types import SimpleNamespace
