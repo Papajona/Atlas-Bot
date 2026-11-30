@@ -158,15 +158,22 @@ ANGLE_PLACEHOLDER = re.compile(
 
 
 def _is_helper_call(value: str, remainder: str) -> bool:
-    """Recognize a call expression without exempting a literal with a parenthesized note."""
-    # Function identifiers must have a code-like namespace/underscore.
-    # A long token followed by "(rotation note)" is still a secret, not a call.
-    if not (
-        CODE_ATTRIBUTE.fullmatch(value)
-        or (HELPER_IDENTIFIER.fullmatch(value) and "_" in value)
-    ):
+    """Recognize conventional helper calls without exempting long token literals."""
+    if not HELPER_IDENTIFIER.fullmatch(value):
         return False
-    if not remainder.startswith("("):
+
+    # Short identifiers, snake_case helpers, namespace attributes and ordinary
+    # camel/PascalCase method names are code-like. A long all-lowercase or
+    # all-uppercase alphanumeric value is not treated as a function name merely
+    # because a comment-like "(rotation)" suffix follows it.
+    code_identifier = (
+        len(value) < 20
+        or "_" in value
+        or "." in value
+        or re.fullmatch(r"[a-z]+(?:[A-Z][A-Za-z0-9]*)+", value) is not None
+        or re.fullmatch(r"[A-Z][a-z0-9]+(?:[A-Z][A-Za-z0-9]*)+", value) is not None
+    )
+    if not code_identifier or not remainder.startswith("("):
         return False
     arguments = remainder[1:].lstrip()
     if not arguments or arguments.startswith(")"):
