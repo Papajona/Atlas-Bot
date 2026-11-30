@@ -54,6 +54,7 @@ def test_edge_provisioning_keeps_pii_encrypted_and_paper_portfolio_is_guarded():
     assert "auth_user_id: userId" in insert
     assert "email:" not in insert
     assert "display_name:" not in insert
+    assert 'status: "PENDING_IDENTITY_REVIEW"' in insert
 
     paper = (ROOT / "app/paper_staging.py").read_text(encoding="utf-8")
     portfolio = paper[
@@ -765,3 +766,94 @@ def test_stale_identity_quarantine_recovery_persists_for_read_only_requests(
             await test_engine.dispose()
 
     asyncio.run(run())
+
+def test_late_fee_for_partial_close_updates_completed_aggregate_return():
+    partial = SimpleNamespace(
+        id=501, trade_id=100, closing_trade_id=200, sequence=1,
+        lifecycle_status="PARTIAL_CLOSED", customer_id=42,
+        closing_quantity=Decimal("1"), closing_notional=Decimal("100"),
+        realized_pnl=Decimal("5"), fee=Decimal("0.10"),
+        net_pnl=Decimal("4.90"), net_return_bps=490.0,
+        fee_basis_complete=True,
+        metadata_json=json.dumps({
+            "allocated_entry_fee": "0",
+            "closing_fee": "0.10",
+            "fee_basis_complete": True,
+        }),
+    )
+    summary = SimpleNamespace(
+        id=502, trade_id=100, closing_trade_id=201, sequence=2,
+        lifecycle_status="CLOSED", customer_id=42,
+        closing_quantity=Decimal("1"), closing_notional=Decimal("200"),
+        realized_pnl=Decimal("10"), fee=Decimal("0.30"),
+        net_pnl=Decimal("9.70"), net_return_bps=485.0,
+        fee_basis_complete=True,
+        metadata_json=json.dumps({
+            "total_closing_notional": "200",
+            "aggregate_fee_basis_complete": True,
+            "aggregate_net_pnl": "9.70",
+        }),
+    )
+
+    class Scalars:
+        def __init__(self, rows):
+            self.rows = rows
+
+        def all(self):
+            return self.rows
+
+    class Result:
+        def __init__(self, rows=(), scalar=None):
+            self.rows = rows
+            self.scalar = scalar
+
+        def scalars(self):
+            return Scalars(self.rows)
+
+        def scalar_one_or_none(self):
+            return self.scalar
+
+    class Database:
+        def __init__(self):
+            self.calls = 0
+
+        async def execute(self, _statement):
+            self.calls += 1
+            if self.calls == 1:   # Outcome rows linked to the corrected close order.
+                return Result([partial])
+            if self.calls == 2:   # No remaining open position.
+                return Result([])
+            if self.calls == 3:   # Final CLOSED aggregate summary.
+                return Result(scalar=summary)
+            if self.calls == 4:   # Fee-basis completeness across the lifecycle.
+                return Result([partial, summary])
+            if self.calls == 5:   # No learning episode fixture.
+                return Result(scalar=None)
+            raise AssertionError(f"unexpected fee reconciliation query {self.calls}")
+
+        async def get(self, model, _identity):
+            assert model.__name__ == "Trade"
+            return SimpleNamespace(fee_reconciliation_pending=False)
+
+    close_trade = SimpleNamespace(
+        id=200, filled_quantity=1, average_fill_price=100,
+        mode="LIVE", customer_id=42, symbol="BTC/USDT", exchange="binance",
+        side="sell",
+    )
+    asyncio.run(execution._apply_reconciled_live_fee_basis(
+        Database(), close_trade, Decimal("1.00")
+    ))
+
+    assert partial.fee == Decimal("1.10")
+    assert partial.net_pnl == Decimal("3.90")
+    assert summary.fee == Decimal("1.30")
+    assert summary.net_pnl == Decimal("8.70")
+    assert summary.net_return_bps == pytest.approx(435.0)
+    metadata = json.loads(summary.metadata_json)
+    assert metadata["aggregate_net_pnl"] == "8.70"
+    assert metadata["aggregate_fee_basis_complete"] is True
+
+
+def test_dashboard_risk_samples_require_authoritative_fee_basis():
+    source = (ROOT / "app/main.py").read_text(encoding="utf-8")
+    assert source.count("StrategyOutcome.fee_basis_complete.is_(True)") >= 2
