@@ -423,7 +423,7 @@ def test_outcome_aggregation_excludes_unknown_quantity_or_notional():
     assert result.lifecycle_status == "CLOSED"
     assert result.closing_quantity == Decimal("0")
     assert result.closing_notional == Decimal("0")
-    assert result.net_return_bps == 0.0
+    assert result.net_return_bps is None
 
 
 def test_revision_0060_is_batched_online_only_and_refuses_a_false_downgrade():
