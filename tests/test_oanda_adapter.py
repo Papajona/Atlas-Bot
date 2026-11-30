@@ -40,6 +40,7 @@ def test_oanda_order_normalization(monkeypatch):
     assert result["id"] == "42"
     assert result["status"] == "closed"
     assert result["filled"] == 10
+    assert result["_atlas_filled_quantity_reported"] is True
     assert result["clientOrderId"] == "cid-1"
 
 

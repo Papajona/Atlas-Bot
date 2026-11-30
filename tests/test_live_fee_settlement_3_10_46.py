@@ -2153,7 +2153,8 @@ def test_same_timestamp_repeated_full_page_certifies_when_all_fills_are_accounte
     # The repeated inclusive page is not skipped; it proves the same stable IDs
     # already account for the order's entire persisted fill quantity.
     assert len(calls) == 2
-    assert calls[0][1] == calls[1][1]
+    assert calls[0][1] == order["timestamp"] - 60_000
+    assert calls[1][1] == order["timestamp"]
 
 
 def test_oanda_verified_fill_transaction_supplies_missing_normalized_quantity():
@@ -2212,3 +2213,53 @@ def test_oanda_verified_fill_rejects_explicit_conflicting_order_quantity():
         stored_filled_quantity="100",
         symbol="EUR_USD",
     ) is None
+
+
+
+def test_oanda_fee_history_lookup_failure_still_applies_terminal_order_snapshot():
+    async def check(sessions):
+        async with sessions() as db:
+            trade = _trade(
+                signal_id="oanda-history-timeout",
+                client_order_id="oanda-history-timeout",
+                exchange="oanda",
+                symbol="EUR_USD",
+                quantity=1.0,
+                requested_quantity=1.0,
+                filled_quantity=0.0,
+                fee=Decimal("0"),
+                fee_reconciliation_pending=True,
+                status="OPEN",
+            )
+            db.add(trade)
+            await db.flush()
+
+            class FailingOandaBroker:
+                def fetch_order_fee_history(self, *args, **kwargs):
+                    raise TimeoutError("OANDA transaction endpoint timed out")
+
+            history = await execution._fetch_oanda_order_fee_history_or_none(
+                FailingOandaBroker(),
+                "oanda-order-1",
+                "EUR_USD",
+                "1.0",
+                trade_id=trade.id,
+            )
+            assert history is None
+
+            await execution._apply_broker_snapshot(
+                db,
+                trade,
+                {
+                    "id": "oanda-order-1",
+                    "status": "closed",
+                    "filled": 1.0,
+                    "remaining": 0.0,
+                    "average": 1.1,
+                },
+            )
+            await db.flush()
+            assert trade.status == "FILLED"
+            assert trade.fee_reconciliation_pending is True
+
+    asyncio.run(with_database(check))
