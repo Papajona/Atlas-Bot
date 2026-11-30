@@ -580,6 +580,8 @@ def test_missing_currency_fee_is_not_debited_or_saved_as_authoritative(monkeypat
 
 
 def test_later_order_snapshot_cannot_clear_unknown_fee_without_complete_history():
+    from app.live_fees import UNVERIFIED
+
     trade = SimpleNamespace(id=7702, customer_id=92, symbol="BTC/USDT", fee=Decimal("0"))
     missing_delta, _cumulative, missing_quality, _note = execution._prepare_live_fee(
         trade, {"fee": {"cost": "0.25"}}, 0.1, 60000, taker_bps=5.5
