@@ -621,3 +621,47 @@ def test_adaptive_and_live_executor_gates_use_effective_customer_identity_status
     assert executor.index("if cid is not None and (") < executor.index('if mode == "LIVE":')
     assert 'row.last_error = "Customer identity is pending manual review or remains conflicted"' in executor
 
+def test_qodo_pr458_followup_guards_are_present():
+    main_source = (ROOT / "app/main.py").read_text(encoding="utf-8")
+    paper_source = (ROOT / "app/paper_staging.py").read_text(encoding="utf-8")
+    execution_source = (ROOT / "app/execution.py").read_text(encoding="utf-8")
+    migration = (ROOT / "alembic/versions/0061_strategy_outcome_fill_aggregation.py").read_text(encoding="utf-8")
+    preflight = (ROOT / "scripts/paper_preflight.py").read_text(encoding="utf-8")
+    config = (ROOT / "app/config.py").read_text(encoding="utf-8")
+
+    customer = main_source[
+        main_source.index("async def get_customer("):
+        main_source.index("def _funding_signature_valid")
+    ]
+    assert 'if not auth_email or not user.get("email_confirmed_at")' in customer
+    active_gate = main_source[
+        main_source.index("async def _customer_profile_effectively_active"):
+        main_source.index("async def get_customer(")
+    ]
+    assert "await _legacy_customer_email_conflict(db, auth_user_id, email)" in active_gate
+
+    for source in (main_source, paper_source):
+        assert "_UUID_AUTH_REFERENCE_PATTERN" in source
+        assert 'literal_column' in source
+    paper_gate = paper_source[
+        paper_source.index("async def _paper_runtime_preflight"):
+        paper_source.index("async def _has_unmapped_legacy_customer_profile")
+    ]
+    assert "customer_paper_shared_database_enabled" in paper_gate
+    assert "customer_totp_required" in paper_gate
+    assert 'CUSTOMER_PAPER_SHARED_DATABASE_ENABLED' in preflight
+    assert 'CUSTOMER_TOTP_REQUIRED' in preflight
+
+    assert "if delta_fee == 0:" not in execution_source
+    fill_gate = execution_source[
+        execution_source.index("async def _apply_fill_to_position"):
+        execution_source.index("async def _release_unneeded_order_reserve")
+    ]
+    assert "fee_reconciliation_pending" in fill_gate
+    assert "request_body_idle_timeout_seconds" in config
+    assert "request_body_total_timeout_seconds" in config
+    assert "body_idle_timeout_seconds=settings.request_body_idle_timeout_seconds" in main_source
+    assert "body_total_timeout_seconds=settings.request_body_total_timeout_seconds" in paper_source
+    assert 'if bind.dialect.name == "sqlite":' in migration
+    assert 'with op.batch_alter_table("strategy_outcomes")' in migration
+    assert 'with op.batch_alter_table("positions")' in migration
