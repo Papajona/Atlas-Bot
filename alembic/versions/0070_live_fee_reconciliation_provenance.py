@@ -5,7 +5,7 @@ Revises: 0069_customer_equity_history_and_workspace_preferences
 """
 from __future__ import annotations
 
-from alembic import context, op
+from alembic import op
 import sqlalchemy as sa
 
 
@@ -21,7 +21,7 @@ def upgrade() -> None:
     # Offline (--sql) generation has no live connection to reflect against.
     # Online re-upgrades remain idempotent because downgrade intentionally keeps
     # this audit column.
-    if not context.is_offline_mode():
+    if not op.get_context().as_sql:
         bind = op.get_bind()
         existing_columns = {
             column["name"] for column in sa.inspect(bind).get_columns("trades")
