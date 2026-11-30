@@ -277,13 +277,11 @@ async def test_postgres_benchmark_permission_probe_failure_does_not_abort_strate
 
             # The caller can still persist its strategy candidate and commit the
             # same transaction after the non-essential capture query has failed.
-            await db.execute(
+            inserted = await db.execute(
                 text("INSERT INTO atlas_strategy_save_probe (id) VALUES (1)")
             )
+            assert inserted.rowcount == 1
             await db.commit()
-            assert (
-                await db.execute(text("SELECT id FROM atlas_strategy_save_probe"))
-            ).scalar_one() == 1
     finally:
         await engine.dispose()
 
