@@ -130,10 +130,10 @@ def test_risk_dashboard_uses_bounded_recent_trade_candidates_in_both_transports(
     assert "LIMIT 25100" in compiled
     assert compiled.index("LIMIT 25100") < compiled.index("GROUP BY recent_closed_candidates.trade_id")
     assert "ORDER BY strategy_outcomes.created_at DESC, strategy_outcomes.id DESC" in compiled
-    assert "row_number" not in helper.lower()
-    assert "StrategyOutcome.sequence.desc()" in helper
-    assert ".limit(_RISK_OUTCOME_MAX_FILL_ROWS_PER_TRADE + 1)" in helper
-    assert "len(fills) > _RISK_OUTCOME_MAX_FILL_ROWS_PER_TRADE" in helper
+    assert "row_number" in helper.lower()
+    assert "partition_by=StrategyOutcome.trade_id" in helper
+    assert "fill_rank <= _RISK_OUTCOME_MAX_FILL_ROWS_PER_TRADE + 1" in helper
+    assert "len(raw_fills) > _RISK_OUTCOME_MAX_FILL_ROWS_PER_TRADE" in helper
     assert "incomplete_trade_ids.add(trade_id)" in helper
     assert "ratio_sample_incomplete_trades" in source
 
@@ -312,7 +312,9 @@ def test_existing_profile_auth_backfill_never_persists_unconfirmed_email():
     assert 'confirmed = bool(user.get("email_confirmed_at"))' in auth_helper
     assert "auth_email, auth_name, confirmed = await _customer_auth_pii(uid, authorization)" in block
     assert "if not confirmed or not auth_email" in block
-    assert "or auth_email_mismatch" in block
+    assert "if auth_email_mismatch:" in block
+    assert "Complete the verified email-update process" in block
+    assert "or auth_email_mismatch" not in block
     assert "if not profile.email and email and not identity_review_required" in block
 
 
@@ -368,7 +370,11 @@ def test_risk_sample_excludes_a_trade_when_fill_history_exceeds_the_cap():
             self.statements.append(statement)
             if len(self.statements) == 1:
                 return Result([SimpleNamespace(trade_id=77)])
-            return Result([SimpleNamespace(trade_id=77) for _ in range(max_rows + 1)])
+            rows = [
+                (SimpleNamespace(id=index, trade_id=77), 77, index)
+                for index in range(max_rows + 1)
+            ]
+            return Result(rows)
 
     db = Database()
     usable, incomplete = asyncio.run(main._recent_closed_platform_trade_returns(db))
@@ -376,10 +382,11 @@ def test_risk_sample_excludes_a_trade_when_fill_history_exceeds_the_cap():
     assert usable == []
     assert incomplete == 1
     assert len(db.statements) == 2
-    per_trade_sql = str(db.statements[1].compile(compile_kwargs={"literal_binds": True}))
-    assert "LIMIT" in per_trade_sql
-    assert "sequence DESC" in per_trade_sql
-    assert "row_number" not in per_trade_sql.lower()
+    batched_sql = str(db.statements[1].compile(compile_kwargs={"literal_binds": True}))
+    assert "row_number() OVER (PARTITION BY strategy_outcomes.trade_id" in batched_sql
+    assert "fill_rank <= 251" in batched_sql
+    assert "strategy_outcomes.customer_id IS NULL" in batched_sql
+    assert "strategy_outcomes.lifecycle_status IN" in batched_sql
 
 
 def test_legacy_withdrawal_rows_are_not_misreported_as_auth_outages():
@@ -975,3 +982,64 @@ def test_identity_quarantine_commits_before_denied_request_rolls_back(tmp_path, 
             await engine.dispose()
 
     asyncio.run(scenario())
+
+
+def test_auth_email_change_does_not_trigger_global_legacy_quarantine(monkeypatch):
+    profile = SimpleNamespace(id=904, auth_user_id="established-customer", email="old@example.test", display_name="Established Customer", status="ACTIVE")
+    class Result:
+        def scalar_one_or_none(self):
+            return profile
+    class Database:
+        async def execute(self, _statement):
+            return Result()
+        async def flush(self):
+            return None
+    async def claims(_authorization, *, require_aal2=True):
+        return {"sub": "established-customer", "email": "old@example.test", "user_metadata": {}}
+    async def changed_auth(_uid, _authorization):
+        return "new@example.test", "Established Customer", True
+    legacy_calls = []
+    async def legacy_gate(_db):
+        legacy_calls.append(True)
+        return True
+    async def quarantine(_profile_id):
+        raise AssertionError("email change must not quarantine the established profile")
+    monkeypatch.setattr(main, "customer_claims", claims)
+    monkeypatch.setattr(main, "_customer_auth_pii", changed_auth)
+    monkeypatch.setattr(main, "has_unmapped_legacy_customer_identity", legacy_gate)
+    monkeypatch.setattr(main, "_quarantine_customer_identity_review", quarantine)
+    with pytest.raises(main.HTTPException) as exc:
+        asyncio.run(main.get_customer("Bearer token", Database(), require_aal2=False))
+    assert exc.value.status_code == 409
+    assert "verified email-update process" in str(exc.value.detail)
+    assert legacy_calls == []
+    assert profile.status == "ACTIVE"
+
+
+def test_execution_risk_reconstructs_legacy_partial_close_as_one_trade_return():
+    partial = SimpleNamespace(id=1, trade_id=771, lifecycle_status="CLOSED", sequence=1, created_at=None, fee=Decimal("0.10"), net_pnl=Decimal("-10"), metadata_json=json.dumps({"closing_notional": "100"}))
+    final = SimpleNamespace(id=2, trade_id=771, lifecycle_status="CLOSED", sequence=2, created_at=None, fee=Decimal("0.10"), net_pnl=Decimal("2"), metadata_json=json.dumps({"closing_notional": "100"}))
+    class Scalars:
+        def all(self):
+            return [partial, final]
+    class Result:
+        def scalars(self):
+            return Scalars()
+    class Database:
+        async def execute(self, _statement):
+            return Result()
+    assert asyncio.run(execution._recent_completed_trade_returns(Database(), None, 5)) == [-400.0]
+
+
+def test_execution_risk_skips_nan_notional_before_decimal_comparison():
+    invalid = SimpleNamespace(id=3, trade_id=772, lifecycle_status="CLOSED", sequence=1, created_at=None, fee=Decimal("0"), net_pnl=Decimal("1"), metadata_json=json.dumps({"closing_notional": "NaN"}))
+    class Scalars:
+        def all(self):
+            return [invalid]
+    class Result:
+        def scalars(self):
+            return Scalars()
+    class Database:
+        async def execute(self, _statement):
+            return Result()
+    assert asyncio.run(execution._recent_completed_trade_returns(Database(), None, 5)) == []
