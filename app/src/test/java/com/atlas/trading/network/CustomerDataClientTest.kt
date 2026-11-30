@@ -390,6 +390,41 @@ class CustomerDataClientTest {
     }
 
     @Test
+    fun allMarketsSnapshotReportsFailedFeedAlongsideSuccessfulQuotes() = runBlocking {
+        val server = MockWebServer()
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"display_name":"Customer"}"""))
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"equity":100.0,"cash_equity":100.0}"""))
+        server.enqueue(MockResponse().setResponseCode(200).setBody(
+            """{"results":[{"symbol":"BTC/USDT","price":65000.0,"signal":"WATCH"}]}"""
+        ))
+        server.enqueue(MockResponse().setResponseCode(503).setBody("""{"detail":"Forex provider unavailable"}"""))
+        server.enqueue(MockResponse().setResponseCode(200).setBody(
+            """{"results":[{"symbol":"XAU_USD","price":2300.0,"signal":"WATCH"}]}"""
+        ))
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"trades":[]}"""))
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"plan":{"name":"Free"}}"""))
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"points":[]}"""))
+        server.start()
+        try {
+            val snapshot = CustomerDataClient(server.url("/").toString())
+                .loadSnapshot("partial-markets-token", scannerAssetClass = "all")
+
+            assertEquals(listOf("BTC/USDT", "XAU_USD"), snapshot.marketQuotes.map { it.symbol })
+            assertTrue(snapshot.marketUnavailableReason!!.contains("Partial market data"))
+            assertTrue(snapshot.marketUnavailableReason!!.contains("Forex"))
+            assertTrue(snapshot.marketUnavailableReason!!.contains("HTTP 503"))
+
+            val requests = (0 until 8).map { server.takeRequest() }
+            assertTrue(requests.all { it.getHeader("Authorization") == "Bearer partial-markets-token" })
+            assertTrue(requests[2].path.orEmpty().contains("asset_class=crypto"))
+            assertTrue(requests[3].path.orEmpty().contains("asset_class=forex"))
+            assertTrue(requests[4].path.orEmpty().contains("asset_class=commodity"))
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
     fun failedCustomerAndMarketRequestsStayExplicitlyUnavailable() = runBlocking {
         val server = MockWebServer()
         server.enqueue(MockResponse().setResponseCode(401).setBody("""{"detail":"Unauthorized"}"""))
