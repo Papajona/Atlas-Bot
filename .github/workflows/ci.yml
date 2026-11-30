@@ -942,7 +942,8 @@ jobs:
           -- as supabase_admin, so PostgreSQL records it as the direct grantor.
           SET ROLE supabase_admin;
           GRANT atlas_ledger_trigger_owner TO postgres
-              WITH ADMIN OPTION, INHERIT FALSE, SET FALSE;
+              WITH ADMIN OPTION, INHERIT FALSE, SET FALSE
+              GRANTED BY supabase_admin;
           RESET ROLE;
           DO $verify_supabase_trigger_owner_membership$
           DECLARE
