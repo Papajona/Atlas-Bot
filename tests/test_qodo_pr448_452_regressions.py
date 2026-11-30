@@ -638,7 +638,7 @@ def test_qodo_pr458_followup_guards_are_present():
         main_source.index("async def _customer_profile_effectively_active"):
         main_source.index("async def get_customer(")
     ]
-    assert "await _legacy_customer_email_conflict(db, auth_user_id, email)" in active_gate
+    assert "unknown_email_is_conflict=False" in active_gate
 
     for source in (main_source, paper_source):
         assert "_UUID_AUTH_REFERENCE_PATTERN" in source
@@ -665,3 +665,36 @@ def test_qodo_pr458_followup_guards_are_present():
     assert 'if bind.dialect.name == "sqlite":' in migration
     assert 'with op.batch_alter_table("strategy_outcomes")' in migration
     assert 'with op.batch_alter_table("positions")' in migration
+
+def test_established_customer_bot_ignores_unrelated_blank_legacy_email_but_blocks_known_match():
+    class Result:
+        def __init__(self, rows):
+            self.rows = rows
+
+        def all(self):
+            return self.rows
+
+    class Database:
+        def __init__(self, rows):
+            self.rows = rows
+
+        def get_bind(self):
+            return SimpleNamespace(dialect=SimpleNamespace(name="postgresql"))
+
+        async def execute(self, _statement):
+            return Result(self.rows)
+
+    profile = SimpleNamespace(
+        status="ACTIVE",
+        auth_user_id="established-auth-uuid",
+        email="owner@example.test",
+    )
+    unrelated_unmapped_row = ("legacy-customer-unknown", "")
+    matching_legacy_row = ("legacy-customer-duplicate", "OWNER@example.test")
+
+    assert asyncio.run(main._customer_profile_effectively_active(
+        Database([unrelated_unmapped_row]), profile
+    )) is True
+    assert asyncio.run(main._customer_profile_effectively_active(
+        Database([matching_legacy_row]), profile
+    )) is False
