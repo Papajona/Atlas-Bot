@@ -28,9 +28,9 @@ def test_customer_profile_backfill_encrypts_auth_pii_and_checks_legacy_identity(
     assert "profile.email = email" in block
     assert "profile.display_name = name" in block
     assert "PENDING_IDENTITY_REVIEW" in block
-    assert "jwt_email_missing = not email" in block
+    assert 'jwt_email_unconfirmed = "email_confirmed_at" in claims and not bool(claims.get("email_confirmed_at"))' in block
     normalized_block = " ".join(block.split())
-    assert 'needs_auth_identity = ( jwt_email_missing or jwt_email_unconfirmed or profile is None or not str(profile.email or "").strip() )' in normalized_block
+    assert 'needs_auth_identity = ( jwt_email_unconfirmed or profile is None or not str(profile.email or "").strip() )' in normalized_block
     assert "await _has_unmapped_legacy_customer_profile(db, uid)" in block
     assert "casefold()" in block
 
@@ -578,9 +578,9 @@ def test_customer_identity_backfill_avoids_name_only_auth_and_persists_review_qu
         source.index("def _funding_signature_valid")
     ]
     assert "not str(profile.display_name or" not in customer
-    assert "jwt_email_missing = not email" in customer
+    assert 'jwt_email_unconfirmed = "email_confirmed_at" in claims and not bool(claims.get("email_confirmed_at"))' in customer
     normalized_customer = " ".join(customer.split())
-    assert 'needs_auth_identity = ( jwt_email_missing or jwt_email_unconfirmed or profile is None or not str(profile.email or "").strip() )' in normalized_customer
+    assert 'needs_auth_identity = ( jwt_email_unconfirmed or profile is None or not str(profile.email or "").strip() )' in normalized_customer
     quarantine = source[
         source.index("async def _quarantine_customer_identity_review("):
         source.index("async def get_customer(")
@@ -1129,7 +1129,7 @@ def test_identity_summary_can_show_pending_status_without_reactivating_account(m
     assert returned.identity_review_required is False
     assert subscription_calls == []
 
-def test_customer_auth_email_is_verified_when_jwt_omits_email_even_if_profile_has_stored_email(monkeypatch):
+def test_customer_auth_reuses_persisted_email_when_jwt_omits_email(monkeypatch):
     profile = SimpleNamespace(
         id=901,
         auth_user_id="existing-customer",
@@ -1159,14 +1159,9 @@ def test_customer_auth_email_is_verified_when_jwt_omits_email_even_if_profile_ha
             "user_metadata": {},
         }
 
-    async def verified_auth_user(token):
+    async def unexpected_auth_user(token):
         auth_calls.append(token)
-        return {
-            "id": "existing-customer",
-            "email": "confirmed@example.test",
-            "email_confirmed_at": "2026-11-25T00:00:00Z",
-            "user_metadata": {},
-        }
+        raise AssertionError("persisted customer email must not trigger an Auth round-trip")
 
     async def no_legacy_conflict(_db, _uid, email):
         compared_emails.append(email)
@@ -1176,7 +1171,7 @@ def test_customer_auth_email_is_verified_when_jwt_omits_email_even_if_profile_ha
         return None
 
     monkeypatch.setattr(main, "customer_claims", verified_claims)
-    monkeypatch.setattr(main, "_supabase_user", verified_auth_user)
+    monkeypatch.setattr(main, "_supabase_user", unexpected_auth_user)
     monkeypatch.setattr(main, "_legacy_customer_email_conflict", no_legacy_conflict)
     monkeypatch.setattr(main, "_ensure_customer_subscription", ensure_subscription)
 
@@ -1190,8 +1185,9 @@ def test_customer_auth_email_is_verified_when_jwt_omits_email_even_if_profile_ha
 
     assert claims["sub"] == "existing-customer"
     assert returned is profile
-    assert auth_calls == ["verified-token"]
-    assert compared_emails == ["confirmed@example.test"]
+    assert returned.email == "stored@example.test"
+    assert auth_calls == []
+    assert compared_emails == []
 
 def test_customer_uuid_predicates_share_the_sqlite_index_pattern():
     assert _UUID_AUTH_REFERENCE_PATTERN == _IDENTITY_UUID_AUTH_REFERENCE_PATTERN
