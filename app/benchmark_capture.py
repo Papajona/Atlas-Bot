@@ -49,12 +49,19 @@ async def benchmark_capture_permissions(db) -> dict[str, bool]:
           CASE WHEN to_regclass('public.customer_benchmark_captures') IS NULL
                THEN false ELSE has_table_privilege(
                    current_user, to_regclass('public.customer_benchmark_captures'), 'DELETE'
-               ) END AS can_delete
+               ) END AS can_delete,
+          COALESCE((
+              SELECT rolbypassrls FROM pg_roles WHERE rolname = current_user
+          ), false) AS bypasses_rls
     """))).mappings().one()
+    # This schema deliberately has no tenant policies: only the provisioned
+    # BYPASSRLS service role can access it. Fail closed for a misconfigured login.
+    bypasses_rls = bool(row["bypasses_rls"])
     return {
-        "can_select": bool(row["can_select"]),
-        "can_insert": bool(row["can_insert"]),
-        "can_delete": bool(row["can_delete"]),
+        "can_select": bypasses_rls and bool(row["can_select"]),
+        "can_insert": bypasses_rls and bool(row["can_insert"]),
+        "can_delete": bypasses_rls and bool(row["can_delete"]),
+        "bypasses_rls": bypasses_rls,
     }
 
 
