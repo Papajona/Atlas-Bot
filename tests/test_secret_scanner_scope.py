@@ -242,9 +242,9 @@ def test_secret_scanner_allows_normal_camel_case_helper_calls_and_flags_long_tok
     tmp_path, monkeypatch
 ):
     source = (
-        "token = generateCustomerTokenValue(customer)\\n"
-        "api_key = resolveSigningCredential(environment)\\n"
-        "password = abcdefghijklmnopqrst(rotation)\\n"
+        "token = generateCustomerTokenValue(customer)\n"
+        "api_key = resolveSigningCredential(environment)\n"
+        "password = abcdefghijklmnopqrst(rotation)\n"
     )
     (tmp_path / "helper-calls.py").write_text(source, encoding="utf-8")
     monkeypatch.setattr(check_no_secrets, "ROOT", tmp_path)
