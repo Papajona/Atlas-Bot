@@ -941,8 +941,17 @@ jobs:
           # Connect as the control-plane identity itself. SET ROLE from atlas would
           # not activate the target role's superuser authority or grantor identity.
           PGPASSWORD=test_password psql -X -v ON_ERROR_STOP=1 -h 127.0.0.1 -U supabase_admin -d postgres <<'SQL'
+          SELECT session_user, current_user;
+          DO $assert_control_plane_login$
+          BEGIN
+              IF session_user <> 'supabase_admin' OR current_user <> 'supabase_admin' THEN
+                  RAISE EXCEPTION 'CI membership simulation is not running as supabase_admin';
+              END IF;
+          END
+          $assert_control_plane_login$;
           GRANT atlas_ledger_trigger_owner TO postgres
-              WITH ADMIN OPTION, INHERIT FALSE, SET FALSE;
+              WITH ADMIN OPTION, INHERIT FALSE, SET FALSE
+              GRANTED BY supabase_admin;
           SELECT member_role.rolname AS member_role,
                  granted_role.rolname AS granted_role,
                  grantor_role.rolname AS grantor_role,
