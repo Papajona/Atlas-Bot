@@ -170,8 +170,8 @@ def _is_helper_call(value: str, remainder: str) -> bool:
         len(value) < 20
         or "_" in value
         or "." in value
-        or re.fullmatch(r"[a-z]+(?:[A-Z][A-Za-z0-9]*)+", value) is not None
-        or re.fullmatch(r"[A-Z][a-z0-9]+(?:[A-Z][A-Za-z0-9]*)+", value) is not None
+        or re.fullmatch(r"[a-z][a-z0-9]*(?:[A-Z][a-z][A-Za-z0-9]*)+", value) is not None
+        or re.fullmatch(r"[A-Z][a-z][A-Za-z0-9]*(?:[A-Z][a-z][A-Za-z0-9]*)*", value) is not None
     )
     if not code_identifier or not remainder.startswith("("):
         return False
