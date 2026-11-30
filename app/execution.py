@@ -1150,8 +1150,8 @@ async def _apply_reconciled_live_fee_basis(
         total_fees = Decimal("0")
         all_fee_bases_known = bool(fill_rows)
         for fill_row in fill_rows:
-            fill_meta = _metadata(fill_row)
             try:
+                fill_meta = _metadata(fill_row)
                 allocated = Decimal(str(fill_meta["allocated_entry_fee"]))
                 close_fee = Decimal(str(fill_meta["closing_fee"]))
             except (KeyError, TypeError, ValueError, ArithmeticError):
