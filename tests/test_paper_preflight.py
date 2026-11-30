@@ -117,6 +117,41 @@ def test_ledger_enabled_needs_an_explicit_database_target_even_in_shared_mode():
     assert _status(shared, "customer_paper_ledger") == [pf.PASS]
 
 
+def test_customer_paper_ledger_preflight_rejects_disabled_paper_mode():
+    results = _run(_settings(
+        paper_trading=False,
+        customer_paper_ledger_enabled=True,
+        customer_paper_shared_database_enabled=True,
+        customer_paper_database_url="postgresql+asyncpg://paper:paper-pass@primary.example/postgres",
+    ))
+    assert _status(results, "paper_trading") == [pf.FAIL]
+    assert _status(results, "customer_paper_ledger") == [pf.FAIL]
+    detail = next(d for status, check, d in results if check == "customer_paper_ledger")
+    assert "PAPER_TRADING" in detail
+
+
+def test_customer_paper_preflight_normalizes_implicit_postgresql_port():
+    results = _run(_settings(
+        customer_paper_ledger_enabled=True,
+        customer_paper_shared_database_enabled=True,
+        customer_paper_database_url="postgresql+asyncpg://paper:paper-pass@primary.example/postgres",
+    ))
+    assert _status(results, "customer_paper_ledger") == [pf.PASS]
+    detail = next(d for status, check, d in results if check == "customer_paper_ledger")
+    assert "shared_database_schema" in detail
+
+
+def test_customer_paper_preflight_distinguishes_a_separate_database_target():
+    results = _run(_settings(
+        customer_paper_ledger_enabled=True,
+        customer_paper_shared_database_enabled=True,
+        customer_paper_database_url="postgresql+asyncpg://paper:paper-pass@primary.example:5432/paper",
+    ))
+    assert _status(results, "customer_paper_ledger") == [pf.PASS]
+    detail = next(d for status, check, d in results if check == "customer_paper_ledger")
+    assert "separate_database" in detail
+
+
 def test_plain_postgresql_ledger_url_is_normalized_for_async_engine():
     from sqlalchemy.engine import make_url
 
