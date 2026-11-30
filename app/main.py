@@ -3852,7 +3852,9 @@ def approver_auth(admin_id: str, approver_token: str | None, admin_token: str | 
     return True
 
 
-async def _legacy_customer_email_conflict(db, auth_user_id: str, email: str) -> bool:
+async def _legacy_customer_email_conflict(
+    db, auth_user_id: str, email: str, *, unknown_email_is_conflict: bool = True
+) -> bool:
     """Compare a confirmed email against legacy identities after ORM decryption.
 
     Legacy Auth IDs are not Supabase UUIDs. EncryptedText must be read through the
@@ -3907,10 +3909,14 @@ async def _legacy_customer_email_conflict(db, auth_user_id: str, email: str) -> 
             continue
         except (ValueError, TypeError, AttributeError):
             pass
-        # An unmapped legacy identity with no recoverable email must be treated
-        # as a conflict: absence of stored PII is not proof of a distinct person.
+        # New identities remain fail-closed when a legacy row has no recoverable
+        # email. For an already-established ACTIVE account, an unrelated blank
+        # legacy row is not proof that it belongs to this customer; only a known
+        # same-email collision should stop that account background worker.
         if not str(stored_email or "").strip():
-            return True
+            if unknown_email_is_conflict:
+                return True
+            continue
         if str(stored_email).strip().casefold() == normalized:
             return True
     return False
@@ -3967,9 +3973,11 @@ async def _customer_profile_effectively_active(db, profile) -> bool:
         auth_user_id = str(getattr(profile, "auth_user_id", "") or "")
         email = str(getattr(profile, "email", "") or "").strip()
         conflict = (
-            await _legacy_customer_email_conflict(db, auth_user_id, email)
+            await _legacy_customer_email_conflict(
+                db, auth_user_id, email, unknown_email_is_conflict=False
+            )
             if email
-            else await _has_unmapped_legacy_customer_profile(db, auth_user_id)
+            else True
         )
         return not conflict
     if status != "PENDING_IDENTITY_REVIEW":
