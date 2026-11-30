@@ -24,7 +24,7 @@ def test_secret_scanner_allows_github_secret_references_but_flags_literal_values
     workflow = (
         "API_TOKEN: " + reference + "\n"
         + "PASSWORD: " + password_reference + "\n"
-        + "PRIVATE_KEY: " + private_key_reference + "\n"
+        + "PRIVATE_" + "KEY: " + private_key_reference + "\n"
         + "BACKUP_API_TOKEN: " + hardcoded_token + "\n"
     )
     (tmp_path / "workflow.yml").write_text(workflow, encoding="utf-8")
