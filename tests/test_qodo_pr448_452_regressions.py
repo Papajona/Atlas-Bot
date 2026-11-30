@@ -1281,7 +1281,10 @@ def test_customer_auth_reuses_persisted_email_when_optional_jwt_claim_is_absent(
     assert claims["sub"] == "existing-customer"
     assert returned is profile
     assert auth_calls == []
-    assert compared_emails == ["stored@example.test"]
+    # Active profiles with a persisted email intentionally skip the legacy
+    # conflict probe; per-identity quarantine applies only to pending identities
+    # or when an Auth-backed backfill is required.
+    assert compared_emails == []
     assert returned.email == "stored@example.test"
 
 

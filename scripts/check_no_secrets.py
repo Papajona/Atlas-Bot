@@ -37,6 +37,13 @@ SOURCE_CODE_SUFFIXES = {
 HELPER_IDENTIFIER = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 PRIVATE_KEY = re.compile(r"^\s*-----BEGIN (?:RSA |EC |OPENSSH |)PRIVATE KEY-----\s*$")
 TRON_SEED = re.compile(r"""(?i)(?<![A-Za-z0-9_])(?:[A-Za-z_][A-Za-z0-9_]*\.)*(?:-\s*)?(?:export\s+)?["']?(?P<key>mnemonic|seed|seed[_-]?phrase|recovery[_-]?phrase|private[_-]?key)["']?\s*[:=]\s*(?P<value>"[^"\r\n]*"|'[^'\r\n]*'|[^#\r\n]+)""")
+
+# Dotenv files may store a structured wallet config as one quoted string, with
+# a nested mnemonic/recovery field. Keep this narrow to named fields in .env
+# files so ordinary documentation/prose is not treated as a credential.
+EMBEDDED_DOTENV_RECOVERY = re.compile(
+    r"""(?i)["'](?:mnemonic|seed|seed[_-]?phrase|recovery[_-]?phrase)\\s*:\\s*(?P<value>[^"'#\\r\\n]+?)\\s*["']"""
+)
 TRON_SEED_IN_SOURCE = re.compile(
     r"""(?i)(?<![A-Za-z0-9_])(?:[A-Za-z_][A-Za-z0-9_]*\.)*(?:-\s*)?(?:export\s+)?["']?(?P<key>mnemonic|seed|seed[_-]?phrase|recovery[_-]?phrase|private[_-]?key)["']?\s*[:=]\s*(?P<value>(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')(?:\s*\+\s*(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[A-Za-z_][A-Za-z0-9_.]*))*|[^#\r\n]+)"""
 )
@@ -951,6 +958,15 @@ def scan() -> list[str]:
             if suffix in {".md", ".txt"} else {}
         )
         for lineno,line in enumerate(lines,1):
+            if name.lower().startswith(".env"):
+                embedded_recovery = EMBEDDED_DOTENV_RECOVERY.search(line)
+                if embedded_recovery and _is_likely_recovery_phrase(
+                    embedded_recovery.group("value").strip()
+                ):
+                    findings.append(
+                        f"{path.relative_to(ROOT)}:{lineno}: seed/private-key assignment"
+                    )
+                    continue
             if lineno in triple_quoted_findings:
                 findings.append(f"{path.relative_to(ROOT)}:{lineno}: seed/private-key assignment")
                 continue
