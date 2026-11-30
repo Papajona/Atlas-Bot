@@ -118,22 +118,33 @@ def _inside_quoted_literal(line: str, position: int) -> bool:
     return quote is not None
 
 
-def _is_assignment_context(line: str, position: int) -> bool:
-    """Accept real line assignments or explicitly quoted embedded config values."""
+def _is_assignment_context(
+    line: str,
+    position: int,
+    *,
+    dockerfile: bool = False,
+    procfile: bool = False,
+) -> bool:
+    """Accept real assignments and explicitly embedded config values."""
     prefix = line[:position]
     if not prefix.strip():
         return True
     if re.fullmatch(r"\s*(?:-\s*)?(?:export\s+)?", prefix, re.IGNORECASE):
         return True
-    # Dockerfile ARG/ENV and Procfile process commands introduce assignments
-    # after their structural keyword, rather than at the line start.
-    if re.fullmatch(r"\s*(?:ARG|ENV)\s+", prefix, re.IGNORECASE):
+    # Dockerfile ARG/ENV and Procfile process commands are syntax only in
+    # those file types. Do not mistake YAML prose such as "description: mnemonic:"
+    # for an actual credential assignment.
+    if dockerfile and re.fullmatch(r"\s*(?:ARG|ENV)\s+", prefix, re.IGNORECASE):
         return True
-    if re.fullmatch(r"\s*[A-Za-z0-9_.-]+\s*:\s*", prefix):
+    if procfile and re.fullmatch(r"\s*[A-Za-z0-9_.-]+\s*:\s*", prefix):
+        return True
+    # Android/XML resources can express credentials as element attributes.
+    if re.fullmatch(
+        r"\s*<[A-Za-z_:][A-Za-z0-9_.:-]*(?:\s+[^<>]*)?\s+",
+        prefix,
+    ):
         return True
     # A line may contain multiple comma/semicolon-separated assignments.
-    # Permit the next key only after a structural delimiter, never just after
-    # arbitrary prose or another identifier.
     if prefix.rstrip().endswith((",", ";")):
         return True
     return _inside_quoted_literal(line, position)
@@ -396,7 +407,8 @@ def _is_bip39_wordlist_phrase(value: str) -> bool:
 def _is_likely_recovery_phrase(value: str) -> bool:
     """Detect BIP-39 and non-BIP-39 word sequences stored under a recovery-key name."""
     candidate = unicodedata.normalize("NFKD", value).replace("\u3000", " ")
-    candidate = candidate.replace("\\n", " ").replace("\\r", " ").strip()
+    # Dotenv/config may encode physical newlines with one or more backslashes.
+    candidate = re.sub(r"\\+[nr]", " ", candidate).strip()
     candidate = candidate.strip().strip(chr(34) + chr(39) + chr(96))
     if _is_bip39_wordlist_phrase(candidate):
         return True
@@ -640,7 +652,7 @@ def _yaml_value_is_sensitive(key: str, value_node) -> bool:
                 continue
             if candidate.lower() in PLACEHOLDERS or ANGLE_PLACEHOLDER.fullmatch(candidate):
                 continue
-            if re.fullmatch(r"[A-Za-z0-9_+/=.-]{20,}", candidate):
+            if re.search(r"(?<![A-Za-z0-9])[A-Za-z0-9_+/=.-]{20,}(?![A-Za-z0-9])", candidate):
                 return True
     except _YamlTraversalLimitExceeded:
         return True
@@ -885,6 +897,8 @@ def scan() -> list[str]:
         except OSError: continue
         lines = text.splitlines()
         suffix = path.suffix.lower()
+        dockerfile_context = name.lower().startswith("dockerfile")
+        procfile_context = name == "Procfile"
         yaml_parsed = False
         if suffix in {".yaml", ".yml"}:
             multiline_seed_findings = _find_yaml_sensitive_assignments(text)
@@ -1003,7 +1017,11 @@ def scan() -> list[str]:
                                     and not ANGLE_PLACEHOLDER.fullmatch(bare_source_value)
                                 )
                     else:
-                        if not _is_assignment_context(line, seed_match.start()):
+                        if not _is_assignment_context(
+                            line, seed_match.start(),
+                            dockerfile=dockerfile_context,
+                            procfile=procfile_context,
+                        ):
                             continue
                         key_kind = _credential_key_kind(seed_match.group("key"))
                         if key_kind in {"mnemonic", "seed", "seedphrase", "recoveryphrase"}:
@@ -1035,7 +1053,11 @@ def scan() -> list[str]:
                     # Parsed YAML mappings are the authoritative structure. Do not
                     # reinterpret words inside descriptions or scalar prose as keys.
                     continue
-                if not source_code and not _is_assignment_context(line, match.start()):
+                if not source_code and not _is_assignment_context(
+                    line, match.start(),
+                    dockerfile=dockerfile_context,
+                    procfile=procfile_context,
+                ):
                     continue
                 value = match.group("value").lower()
                 remainder = line[match.end():].lstrip()
