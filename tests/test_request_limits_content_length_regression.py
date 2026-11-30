@@ -20,7 +20,7 @@ class _Request:
 @pytest.mark.parametrize(
     "content_length, expected_status",
     [
-        ("9" * 5000, 400),
+        ("9" * 5000, 413),
         ("2097153", 413),
     ],
 )
