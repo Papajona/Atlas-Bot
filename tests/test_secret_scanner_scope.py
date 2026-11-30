@@ -14,6 +14,28 @@ def test_secret_scanner_covers_docs_android_resources_and_key_files():
     assert expected <= check_no_secrets.TEXT_SUFFIXES
 
 
+def test_secret_scanner_detects_dockerfile_and_procfile_credentials(tmp_path, monkeypatch):
+    secret = "qZ7mP2xR8vN4kL9sT5yW3uJ6cA0dF1hG"
+    dockerfile = tmp_path / "Dockerfile"
+    dockerfile.write_text(
+        "ARG " + "API_" + "KEY=" + secret + "\n"
+        + "ENV " + "PRIVATE_" + "KEY=" + secret + "\n",
+        encoding="utf-8",
+    )
+    procfile = tmp_path / "Procfile"
+    procfile.write_text(
+        "web: " + "ADMIN_" + "TOKEN=" + secret + "\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(check_no_secrets, "ROOT", tmp_path)
+
+    findings = check_no_secrets.scan()
+
+    assert any("Dockerfile:1: credential-like assignment" in item for item in findings)
+    assert any("Dockerfile:2: seed/private-key assignment" in item for item in findings)
+    assert any("Procfile:1: credential-like assignment" in item for item in findings)
+
+
 def test_secret_scanner_detects_credentials_in_docs_android_and_private_key_files(
     tmp_path, monkeypatch
 ):
