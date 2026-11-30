@@ -2219,6 +2219,8 @@ def test_oanda_verified_fill_rejects_explicit_conflicting_order_quantity():
 def test_oanda_fee_history_lookup_failure_still_applies_terminal_order_snapshot():
     async def check(sessions):
         async with sessions() as db:
+            db.add(CustomerLedgerAccount(customer_id=1, available=Decimal("1000")))
+            await db.flush()
             trade = _trade(
                 signal_id="oanda-history-timeout",
                 client_order_id="oanda-history-timeout",
