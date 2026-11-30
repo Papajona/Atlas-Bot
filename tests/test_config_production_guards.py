@@ -106,3 +106,20 @@ def test_initial_equity_and_open_position_count_cannot_disable_validation():
     with pytest.raises(ValueError, match="MAX_OPEN_POSITIONS"):
         Settings(environment="test", max_open_positions=-1)
 
+
+
+
+@pytest.mark.parametrize(
+    "value",
+    [float("nan"), float("inf"), float("-inf"), -0.000001],
+)
+def test_customer_paper_spot_fee_rejects_non_finite_or_negative_values(value):
+    with pytest.raises(ValueError, match="CUSTOMER_PAPER_SPOT_TAKER_BPS"):
+        Settings(environment="test", customer_paper_spot_taker_bps=value)
+
+
+def test_customer_paper_spot_fee_accepts_zero_and_finite_non_negative_values():
+    zero_fee = Settings(environment="test", customer_paper_spot_taker_bps=0.0)
+    ordinary_fee = Settings(environment="test", customer_paper_spot_taker_bps=10.0)
+    assert zero_fee.customer_paper_spot_taker_bps == 0.0
+    assert ordinary_fee.customer_paper_spot_taker_bps == 10.0
