@@ -51,6 +51,7 @@ class CustomerDataClient(
         val quantity: String,
         val filledQuantity: String,
         val remainingQuantity: String,
+        val limitPrice: String?,
         val averageFillPrice: String?
     )
     data class PaperOrderActionResult(
@@ -442,6 +443,7 @@ class CustomerDataClient(
                 quantity = value("quantity"),
                 filledQuantity = value("filled_quantity"),
                 remainingQuantity = value("remaining_quantity"),
+                limitPrice = value("limit_price").takeIf { it != "0" },
                 averageFillPrice = value("average_fill_price").takeIf { it != "0" }
             )
         }
