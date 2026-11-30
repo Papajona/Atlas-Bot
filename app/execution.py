@@ -63,6 +63,23 @@ def _aggregate_completed_strategy_outcomes(outcomes):
         return None
 
     final = rows[-1]
+    # The final CLOSED row becomes the aggregate summary, so preserve its
+    # pre-aggregation per-fill evidence in metadata. Fee reconciliation later
+    # needs to update either the last fill or an earlier partial fill without
+    # confusing the fill allocation with whole-trade totals.
+    for row in rows:
+        try:
+            fill_metadata = json.loads(row.metadata_json or "{}")
+        except (TypeError, ValueError):
+            fill_metadata = {}
+        if not isinstance(fill_metadata, dict):
+            fill_metadata = {}
+        fill_metadata.setdefault("fill_realized_pnl", str(row.realized_pnl or 0))
+        fill_metadata.setdefault("fill_fee_basis_complete", bool(
+            getattr(row, "fee_basis_complete", False)
+        ))
+        row.metadata_json = json.dumps(fill_metadata, default=str)
+
     total_notional = sum(
         (Decimal(str(row.closing_notional or 0)) for row in rows),
         Decimal("0"),
@@ -120,6 +137,7 @@ def _aggregate_completed_strategy_outcomes(outcomes):
         metadata = {}
     if isinstance(metadata, dict):
         metadata["aggregate_fill_count"] = len(rows)
+        metadata["aggregate_realized_pnl"] = str(total_realized_pnl)
         metadata["total_closing_notional"] = str(final.closing_notional)
         metadata["aggregate_closing_quantity"] = str(total_quantity if notional_complete else Decimal("0"))
         metadata["net_pnl"] = str(total_net_pnl) if final.fee_basis_complete else None
