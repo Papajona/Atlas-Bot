@@ -99,7 +99,7 @@ def test_missing_fee_data_is_estimated_but_withheld_until_authoritative_true_up(
 
             exact, final_total, final_quality, final_note = execution._prepare_live_fee(
                 t,
-                {"fee": {"currency": "USDT", "cost": "3.30"}},
+                {"fee": {"currency": "USDT", "cost": "3.30"}, "_atlas_fee_history_complete": True},
                 0.1,
                 60000,
             )
@@ -230,7 +230,7 @@ def test_unknown_fee_currency_is_withheld_then_authoritative_snapshot_settles_ex
             assert incident.severity == "HIGH"
 
             corrected, final_total, final_quality, final_note = execution._prepare_live_fee(
-                trade, {"fee": {"currency": "USDT", "cost": "0.25"}}, 0.1, 60000
+                trade, {"fee": {"currency": "USDT", "cost": "0.25"}, "_atlas_fee_history_complete": True}, 0.1, 60000
             )
             assert corrected == Decimal("0.25")
             assert final_total == Decimal("0.25")
@@ -1057,7 +1057,7 @@ def test_recovered_entry_fee_settles_before_first_close_outcome_exists():
 
             delta, cumulative, quality, note = execution._prepare_live_fee(
                 entry,
-                {"fee": {"currency": "USDT", "cost": "0.10"}},
+                {"fee": {"currency": "USDT", "cost": "0.10"}, "_atlas_fee_history_complete": True},
                 1.0,
                 100.0,
             )
@@ -1166,7 +1166,7 @@ def test_pending_add_on_filled_after_close_order_creation_keeps_closed_return_un
 
             close_delta, cumulative, quality, note = execution._prepare_live_fee(
                 closing,
-                {"fee": {"currency": "USDT", "cost": "0.02"}},
+                {"fee": {"currency": "USDT", "cost": "0.02"}, "_atlas_fee_history_complete": True},
                 1.5,
                 110.0,
             )
@@ -1239,7 +1239,7 @@ def test_recovered_add_on_fee_uses_lifecycle_anchor_when_order_id_precedes_entry
 
             delta, cumulative, quality, note = execution._prepare_live_fee(
                 add_on,
-                {"fee": {"currency": "USDT", "cost": "0.05"}},
+                {"fee": {"currency": "USDT", "cost": "0.05"}, "_atlas_fee_history_complete": True},
                 0.5,
                 100.0,
             )
@@ -1339,7 +1339,7 @@ def test_pending_order_anchored_to_new_lifecycle_does_not_invalidate_old_closed_
 
             delta, cumulative, quality, note = execution._prepare_live_fee(
                 old_close,
-                {"fee": {"currency": "USDT", "cost": "0.02"}},
+                {"fee": {"currency": "USDT", "cost": "0.02"}, "_atlas_fee_history_complete": True},
                 1.0,
                 110.0,
             )
@@ -1813,7 +1813,9 @@ def test_broker_snapshot_reconciles_verified_fee_increase_without_new_fill():
                     "remaining": 0.0,
                     "average": 100.0,
                     "fee": {"currency": "USDT", "cost": "0.15"},
+                    "_atlas_fee_history_complete": True,
                 },
+                verified_trade_history_fee=True,
             )
             await db.commit()
             await db.refresh(outcome)
