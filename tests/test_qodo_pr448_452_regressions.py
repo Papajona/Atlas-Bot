@@ -97,14 +97,6 @@ def test_withdrawal_review_resolves_empty_encrypted_email_from_auth_admin():
     assert "AUTH_LOOKUP_UNAVAILABLE" in route
     assert "AUTH_LOOKUP_DEFERRED" in route
     assert "LEGACY_IDENTITY_UNMAPPED" in route
-    assert "asyncio.wait_for(" in source
-    bounded_lookup = source[
-        source.index("async def _resolve_withdrawal_auth_emails_bounded"):
-        source.index("def _cached_withdrawal_auth_email")
-    ]
-    assert "asyncio.Semaphore(8)" in bounded_lookup
-    assert "asyncio.gather(" in bounded_lookup
-    assert "_WITHDRAWAL_AUTH_LOOKUP_PER_ID_TIMEOUT_SECONDS" in bounded_lookup
     assert "missing_auth_ids = {" in route
     assert route.index("snapshot.append({") < route.index("missing_auth_ids = {")
     assert "_WITHDRAWAL_AUTH_LOOKUP_MAX_PER_REQUEST = 50" in source
@@ -828,6 +820,30 @@ def test_withdrawal_auth_email_lookups_timeout_independently(monkeypatch):
 
     assert results["fast-user"] == ("fast-user@example.test", "AUTH_EMAIL_CONFIRMED")
     assert results["slow-user"] == ("", "AUTH_LOOKUP_TIMEOUT")
+
+
+def test_withdrawal_auth_email_lookups_respect_bounded_concurrency(monkeypatch):
+    active = 0
+    max_active = 0
+
+    async def resolve(auth_id):
+        nonlocal active, max_active
+        active += 1
+        max_active = max(max_active, active)
+        try:
+            await asyncio.sleep(0.01)
+            return f"{auth_id}@example.test", "AUTH_EMAIL_CONFIRMED"
+        finally:
+            active -= 1
+
+    monkeypatch.setattr(main, "_resolve_withdrawal_auth_email", resolve)
+    monkeypatch.setattr(main.settings, "supabase_auth_admin_key", "configured")
+    auth_ids = [f"user-{index}" for index in range(24)]
+
+    results = asyncio.run(main._resolve_withdrawal_auth_emails_bounded(auth_ids))
+
+    assert set(results) == set(auth_ids)
+    assert 1 < max_active <= 8
 
 
 def test_existing_profile_with_unconfirmed_auth_email_is_denied(monkeypatch):
