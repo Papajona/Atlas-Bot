@@ -33,7 +33,13 @@ from .incidents import open_incident
 from .research_validation import edge_decay_check
 from .ids import make_signal_id, client_order_id
 from .audit_chain import record_audit
-from .live_fees import extract_order_fee_quote_decimal, fee_quality_is_verified, UNVERIFIED
+from .live_fees import (
+    extract_order_fee_quote_decimal,
+    fee_quality_is_verified,
+    ESTIMATED,
+    UNVERIFIED,
+    split_symbol,
+)
 from .customer_funds import record_ledger_incident
 from .distributed import acquire_lock, release_lock
 
@@ -794,6 +800,7 @@ def _prepare_live_fee(trade: Trade, order: dict[str, Any], filled: float, fill_p
         order, trade.symbol, fill_price, filled, fallback_taker_bps=bps
     )
     pending_fee = bool(getattr(trade, "fee_reconciliation_pending", False))
+    pending_retryable = bool(getattr(trade, "fee_reconciliation_retryable", True))
     history_complete = bool(order.get("_atlas_fee_history_complete"))
     try:
         provenance = json.loads(
@@ -806,6 +813,11 @@ def _prepare_live_fee(trade: Trade, order: dict[str, Any], filled: float, fill_p
     observations = provenance.get("unresolved_observations", [])
     if not isinstance(observations, list):
         observations = []
+    has_unresolved_unknown_denomination = any(
+        isinstance(observation, dict)
+        and observation.get("quality") == UNVERIFIED
+        for observation in observations
+    )
 
     raw_entries = order.get("fees")
     if not isinstance(raw_entries, list):
@@ -847,11 +859,30 @@ def _prepare_live_fee(trade: Trade, order: dict[str, Any], filled: float, fill_p
             "complete broker trade history is required"
         )
 
+    if pending_fee and pending_retryable and quality == ESTIMATED:
+        quality = UNVERIFIED
+        note = (
+            "previously reported fee denomination remains unresolved; "
+            "complete broker trade history is required"
+        )
+
     if not fee_quality_is_verified(quality):
-        # Keep the original observation and the fact it remains unresolved. Do not
-        # let a later partial order snapshot silently replace missing fee history.
+        # The fee basis remains incomplete for estimated and unknown-denomination
+        # observations. Only unknown-denomination evidence is polled automatically;
+        # an estimate alone must not create an endless retry loop.
         trade.fee_reconciliation_pending = True
+        trade.fee_reconciliation_retryable = (
+            quality == UNVERIFIED
+            or pending_retryable
+            or has_unresolved_unknown_denomination
+        )
         _record_pending_observation(quality, note)
+        if not trade.fee_reconciliation_retryable:
+            provenance["status"] = "ESTIMATED_NOT_RETRYABLE"
+            provenance["retryable"] = False
+            trade.fee_reconciliation_provenance_json = json.dumps(
+                provenance, sort_keys=True, separators=(",", ":"), default=str
+            )
         return Decimal("0"), prev, quality, note
 
     if pending_fee:
@@ -871,6 +902,8 @@ def _prepare_live_fee(trade: Trade, order: dict[str, Any], filled: float, fill_p
     # A pending record is cleared only after the full broker history helper has
     # verified that every executed unit is represented by fee-denominated fills.
     trade.fee_reconciliation_pending = False
+    trade.fee_reconciliation_retryable = False
+    provenance["retryable"] = False
     cum = max(observed_cumulative, prev).quantize(
         Decimal("0.000001"), rounding=ROUND_HALF_EVEN
     )
@@ -3704,6 +3737,7 @@ def _merge_authoritative_trade_history_fee(
     *,
     expected_order_id: str,
     stored_filled_quantity: Any = None,
+    symbol: str = "",
 ) -> dict[str, Any] | None:
     """Build a fee snapshot only from complete, order-matched exchange fills."""
     order_id = str(order.get("id") or expected_order_id or "").strip()
@@ -3777,8 +3811,28 @@ def _merge_authoritative_trade_history_fee(
         if not fee_rows:
             return None
 
-        fill_fee = Decimal("0")
-        fill_currency = ""
+        base_currency, quote_currency = split_symbol(symbol)
+        if not quote_currency:
+            return None
+        raw_fill_price = (
+            fill.get("price")
+            or info.get("price")
+            or order.get("average")
+            or order.get("price")
+        )
+        try:
+            fill_price = (
+                Decimal(str(raw_fill_price))
+                if raw_fill_price is not None else None
+            )
+        except (TypeError, ValueError, ArithmeticError):
+            return None
+        if fill_price is not None and (
+            not fill_price.is_finite() or fill_price <= 0
+        ):
+            return None
+
+        fill_fee_quote = Decimal("0")
         for fee_row in fee_rows:
             if not isinstance(fee_row, dict):
                 return None
@@ -3789,27 +3843,29 @@ def _merge_authoritative_trade_history_fee(
             currency = str(fee_row.get("currency") or "").strip().upper()
             if not cost.is_finite() or not currency:
                 return None
-            if fill_currency and fill_currency != currency:
-                return None
-            fill_currency = currency
             # Rebates are not customer charges; do not net them against commissions.
-            if cost > 0:
-                fill_fee += cost
-        if fee_currency and fee_currency != fill_currency:
-            return None
-        fee_currency = fill_currency
+            if cost <= 0:
+                continue
+            if currency == quote_currency:
+                fill_fee_quote += cost
+            elif currency == base_currency and fill_price is not None:
+                fill_fee_quote += cost * fill_price
+            else:
+                # A third-asset fee needs an authoritative conversion price.
+                return None
         matched_quantity += amount
-        total_fee += fill_fee
+        total_fee += fill_fee_quote
         matched_fills += 1
 
-    if matched_fills == 0 or not fee_currency:
+    _base_currency, quote_currency = split_symbol(symbol)
+    if matched_fills == 0 or not quote_currency:
         return None
     if abs(matched_quantity - expected_filled) > Decimal("0.000000001"):
         return None
     enriched = dict(order)
     # The fee parser prefers the list form; store the verified sum only once.
     enriched.pop("fee", None)
-    enriched["fees"] = [{"cost": str(total_fee), "currency": fee_currency}]
+    enriched["fees"] = [{"cost": str(total_fee), "currency": quote_currency}]
     enriched["_atlas_fee_history_complete"] = True
     return enriched
 
@@ -3823,7 +3879,7 @@ async def _order_with_verified_trade_history_fee(
     stored_filled_quantity: Any = None,
     created_at: Any = None,
     page_limit: int = 100,
-    max_pages: int = 10,
+    max_pages: int = 100,
 ) -> dict[str, Any]:
     """Use bounded trade-history pages without skipping fills at a timestamp boundary."""
     if not order:
@@ -3857,7 +3913,7 @@ async def _order_with_verified_trade_history_fee(
     binance_id_pagination = exchange_id == "binance"
     binance_order_id_filter = binance_id_pagination and bool(order_id)
     page_limit = max(1, min(int(page_limit), 100))
-    max_pages = max(1, min(int(max_pages), 10))
+    max_pages = max(1, min(int(max_pages), 100))
     collected: list[dict[str, Any]] = []
     seen_fill_ids: set[str] = set()
     cursor = since
@@ -3922,6 +3978,7 @@ async def _order_with_verified_trade_history_fee(
             collected,
             expected_order_id=order_id,
             stored_filled_quantity=stored_filled_quantity,
+            symbol=symbol,
         )
         if enriched is not None:
             return enriched
@@ -4130,8 +4187,11 @@ async def reconcile_customer_live_orders(exchanges: list[str] | None = None) -> 
             Trade.customer_id.is_not(None),
             or_(
                 Trade.status.in_(["PENDING", "OPEN", "PARTIAL", "UNKNOWN"]),
-                # Terminal fills with withheld fees stay in this bounded queue.
-                Trade.fee_reconciliation_pending.is_(True),
+                # Only authoritative-fee cases are automatically re-polled.
+                and_(
+                    Trade.fee_reconciliation_pending.is_(True),
+                    Trade.fee_reconciliation_retryable.is_(True),
+                ),
             ),
             Trade.exchange.in_(list(requested)),
         )
@@ -4140,7 +4200,7 @@ async def reconcile_customer_live_orders(exchanges: list[str] | None = None) -> 
             (
                 t.id, t.customer_id, t.exchange, t.symbol, t.broker_order_id,
                 t.client_order_id, t.filled_quantity, t.created_at,
-                bool(t.fee_reconciliation_pending),
+                bool(t.fee_reconciliation_pending and t.fee_reconciliation_retryable),
             )
             for t in trades
         ]
@@ -4233,7 +4293,10 @@ async def reconcile(exchange: str, symbol: str | None = None) -> dict[str, Any]:
             Trade.mode == reconciliation_mode,
             or_(
                 Trade.status.in_(["PENDING", "OPEN", "PARTIAL", "UNKNOWN"]),
-                Trade.fee_reconciliation_pending.is_(True),
+                and_(
+                    Trade.fee_reconciliation_pending.is_(True),
+                    Trade.fee_reconciliation_retryable.is_(True),
+                ),
             ),
         )
         if symbol:
@@ -4242,7 +4305,7 @@ async def reconcile(exchange: str, symbol: str | None = None) -> dict[str, Any]:
         snapshots = [
             (
                 t.id, t.broker_order_id, t.symbol, t.client_order_id,
-                t.filled_quantity, t.created_at, bool(t.fee_reconciliation_pending),
+                t.filled_quantity, t.created_at, bool(t.fee_reconciliation_pending and t.fee_reconciliation_retryable),
             )
             for t in trades
         ]
@@ -4292,7 +4355,10 @@ async def reconcile(exchange: str, symbol: str | None = None) -> dict[str, Any]:
                 if trade_row is not None:
                     stored_filled_quantity = trade_row.filled_quantity
                     trade_created_at = trade_row.created_at
-                    fee_pending = bool(trade_row.fee_reconciliation_pending)
+                    fee_pending = bool(
+                        trade_row.fee_reconciliation_pending
+                        and trade_row.fee_reconciliation_retryable
+                    )
             if trade_customer_id is not None and not is_oanda:
                 if trade_exchange.lower() != "binance":
                     raise RuntimeError("Customer reconciliation requires the configured isolated exchange adapter")
