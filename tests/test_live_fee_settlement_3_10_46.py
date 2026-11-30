@@ -229,7 +229,13 @@ def test_unknown_fee_currency_is_withheld_then_authoritative_snapshot_settles_ex
             assert incident.severity == "HIGH"
 
             corrected, final_total, final_quality, final_note = execution._prepare_live_fee(
-                trade, {"fee": {"currency": "USDT", "cost": "0.25"}}, 0.1, 60000
+                trade,
+                {
+                    "fee": {"currency": "USDT", "cost": "0.25"},
+                    "_atlas_fee_history_complete": True,
+                },
+                0.1,
+                60000,
             )
             assert corrected == Decimal("0.25")
             assert final_total == Decimal("0.25")
@@ -1872,3 +1878,75 @@ def test_zero_filled_snapshot_does_not_hide_anchored_pending_order_from_outcome_
             assert json.loads(outcome.metadata_json)["closing_fee_order_verified"] is True
 
     asyncio.run(with_database(check))
+
+
+
+def test_subset_verified_fee_snapshot_does_not_clear_prior_fee_quarantine():
+    trade = _trade(fee=Decimal("0"), fee_reconciliation_pending=False)
+
+    first_delta, first_total, first_quality, _first_note = execution._prepare_live_fee(
+        trade, {"id": "order-subset", "fee": {"cost": "0.25"}}, 0.1, 60000
+    )
+    assert first_delta == Decimal("0")
+    assert first_total == Decimal("0")
+    assert first_quality == UNVERIFIED
+    assert trade.fee_reconciliation_pending is True
+
+    later_delta, later_total, later_quality, later_note = execution._prepare_live_fee(
+        trade,
+        {"id": "order-subset", "fee": {"currency": "USDT", "cost": "0.10"}},
+        0.1,
+        60000,
+    )
+    assert later_delta == Decimal("0")
+    assert later_total == Decimal("0")
+    assert later_quality == UNVERIFIED
+    assert "complete broker trade history" in later_note
+    assert trade.fee_reconciliation_pending is True
+
+    provenance = __import__("json").loads(trade.fee_reconciliation_provenance_json)
+    assert provenance["status"] == "PENDING"
+    assert len(provenance["unresolved_observations"]) == 2
+    assert provenance["unresolved_observations"][0]["fee_entries"] == [
+        {"currency": "", "cost": "0.25"}
+    ]
+    assert provenance["unresolved_observations"][1]["fee_entries"] == [
+        {"currency": "USDT", "cost": "0.10"}
+    ]
+
+
+def test_authoritative_trade_history_fee_requires_exact_order_and_all_filled_quantity():
+    order = {"id": "order-history-1", "filled": "0.3"}
+    history = [
+        {
+            "id": "fill-1",
+            "order": "order-history-1",
+            "amount": "0.1",
+            "fee": {"currency": "USDT", "cost": "0.02"},
+        },
+        {
+            "id": "fill-2",
+            "info": {"orderId": "order-history-1", "qty": "0.2"},
+            "fee": {"currency": "USDT", "cost": "0.04"},
+        },
+    ]
+    enriched = execution._merge_authoritative_trade_history_fee(
+        order, history, expected_order_id="order-history-1",
+        stored_filled_quantity="0.3",
+    )
+    assert enriched is not None
+    assert enriched["_atlas_fee_history_complete"] is True
+    assert enriched["fees"] == [{"cost": "0.06", "currency": "USDT"}]
+    assert "fee" not in enriched
+
+    incomplete = execution._merge_authoritative_trade_history_fee(
+        order, history[:1], expected_order_id="order-history-1",
+        stored_filled_quantity="0.3",
+    )
+    wrong_order = execution._merge_authoritative_trade_history_fee(
+        order, [{**history[0], "order": "another-order"}],
+        expected_order_id="order-history-1",
+        stored_filled_quantity="0.3",
+    )
+    assert incomplete is None
+    assert wrong_order is None
