@@ -1367,7 +1367,7 @@ async def _apply_reconciled_live_fee_basis(
             break
 
     changed_row_ids = set(entry_fee_by_row) | set(closing_fee_by_row)
-    affected_entry_ids: set[int] = set()
+    affected_lifecycles: set[tuple[int, int | None]] = set()
     for row in rows:
         if int(row.id) not in changed_row_ids:
             continue
@@ -1426,18 +1426,27 @@ async def _apply_reconciled_live_fee_basis(
         meta["fee_basis_complete"] = basis_known
         meta["net_pnl"] = str(row.net_pnl) if basis_known else None
         row.metadata_json = json.dumps(meta, separators=(",", ":"), default=str)
-        affected_entry_ids.add(int(row.trade_id))
+        affected_lifecycles.add((int(row.trade_id), lifecycle_end))
 
     # The final CLOSED row stores an aggregate across its PARTIAL_CLOSED peers.
     # Rebuild its aggregate fee/net fields from per-fill metadata after correcting
     # every component. The final row's fee metadata itself remains fill-scoped.
-    for entry_id in affected_entry_ids:
-        all_rows = (await db.execute(
+    for entry_id, lifecycle_end in affected_lifecycles:
+        candidate_rows = (await db.execute(
             select(StrategyOutcome).where(
                 StrategyOutcome.trade_id == entry_id,
                 StrategyOutcome.closing_trade_id.is_not(None),
             ).order_by(StrategyOutcome.sequence, StrategyOutcome.id).with_for_update()
         )).scalars().all()
+        entry_trade_for_lifecycle = (
+            trade if int(trade.id) == entry_id else await db.get(Trade, entry_id)
+        )
+        all_rows = [
+            candidate for candidate in candidate_rows
+            if await _lifecycle_end_trade_id(
+                entry_trade_for_lifecycle, int(candidate.id)
+            ) == lifecycle_end
+        ]
         if not all_rows:
             continue
         final = all_rows[-1]
