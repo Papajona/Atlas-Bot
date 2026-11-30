@@ -1279,7 +1279,64 @@ def test_customer_auth_email_is_verified_when_jwt_omits_email_even_if_profile_ha
 
 
 
-def test_customer_auth_does_not_call_supabase_when_existing_profile_and_jwt_email_are_present(monkeypatch):
+def test_customer_auth_rechecks_existing_profile_when_jwt_confirmation_is_missing(monkeypatch):
+    from fastapi import HTTPException
+
+    profile = SimpleNamespace(
+        id=903,
+        auth_user_id="existing-unconfirmed-customer",
+        email="stored@example.test",
+        display_name="Existing Customer",
+        status="ACTIVE",
+    )
+
+    class Result:
+        def scalar_one_or_none(self):
+            return profile
+
+    class Database:
+        async def execute(self, _statement):
+            return Result()
+
+        async def flush(self):
+            return None
+
+    auth_calls = []
+
+    async def claims_without_confirmation(_authorization, *, require_aal2=True):
+        return {
+            "sub": "existing-unconfirmed-customer",
+            "email": "stored@example.test",
+            "user_metadata": {},
+        }
+
+    async def unconfirmed_auth_user(token):
+        auth_calls.append(token)
+        return {
+            "id": "existing-unconfirmed-customer",
+            "email": "stored@example.test",
+            "email_confirmed_at": None,
+            "user_metadata": {},
+        }
+
+    monkeypatch.setattr(main, "customer_claims", claims_without_confirmation)
+    monkeypatch.setattr(main, "_supabase_user", unconfirmed_auth_user)
+
+    with pytest.raises(HTTPException) as raised:
+        asyncio.run(
+            main.get_customer(
+                "Bearer unconfirmed-token",
+                Database(),
+                require_aal2=False,
+            )
+        )
+
+    assert raised.value.status_code == 403
+    assert raised.value.detail == "A confirmed email address is required"
+    assert auth_calls == ["unconfirmed-token"]
+
+
+def test_customer_auth_fast_path_requires_explicitly_verified_jwt_email(monkeypatch):
     profile = SimpleNamespace(
         id=902,
         auth_user_id="existing-confirmed-customer",
@@ -1305,6 +1362,7 @@ def test_customer_auth_does_not_call_supabase_when_existing_profile_and_jwt_emai
         return {
             "sub": "existing-confirmed-customer",
             "email": "stored@example.test",
+            "email_verified": True,
             "user_metadata": {},
         }
 
