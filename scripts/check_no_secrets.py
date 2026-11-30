@@ -123,6 +123,7 @@ def _is_assignment_context(
     position: int,
     *,
     dockerfile: bool = False,
+    makefile: bool = False,
     procfile: bool = False,
 ) -> bool:
     """Accept real assignments and explicitly embedded config values."""
@@ -137,6 +138,10 @@ def _is_assignment_context(
     if dockerfile and re.fullmatch(r"\s*(?:ARG|ENV)\s+", prefix, re.IGNORECASE):
         return True
     if procfile and re.fullmatch(r"\s*[A-Za-z0-9_.-]+\s*:\s*", prefix):
+        return True
+    # GNU Make target-specific variables use target: NAME=value. Keep this
+    # exception confined to Makefiles so YAML mapping prose stays descriptive.
+    if makefile and re.fullmatch(r"\s*[A-Za-z0-9_.-]+(?:\s+[A-Za-z0-9_.-]+)*:\s*", prefix):
         return True
     # Android/XML resources can express credentials as element attributes.
     if re.fullmatch(
@@ -906,6 +911,7 @@ def scan() -> list[str]:
         suffix = path.suffix.lower()
         dockerfile_context = name.lower().startswith("dockerfile")
         procfile_context = name == "Procfile"
+        makefile_context = name == "Makefile"
         yaml_parsed = False
         if suffix in {".yaml", ".yml"}:
             multiline_seed_findings = _find_yaml_sensitive_assignments(text)
@@ -1027,6 +1033,7 @@ def scan() -> list[str]:
                         if not _is_assignment_context(
                             line, seed_match.start(),
                             dockerfile=dockerfile_context,
+                            makefile=makefile_context,
                             procfile=procfile_context,
                         ):
                             continue
