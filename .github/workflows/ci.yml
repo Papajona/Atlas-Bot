@@ -776,6 +776,123 @@ jobs:
           docker run --rm --network host --user "$(id -u):$(id -g)" -e PGPASSWORD=test_password -v /tmp:/tmp \
             docker.io/library/postgres:17-alpine pg_restore --exit-on-error --no-owner --no-acl \
             -h 127.0.0.1 -U atlas -d atlas_restore /tmp/atlas-ci.dump
+          # --no-owner/--no-acl intentionally restores objects under the restore
+          # identity with default function ACLs. Rebuild the restricted trigger
+          # owner's exact allowlist before treating the restored DB as valid.
+          PGPASSWORD=test_password psql -X -v ON_ERROR_STOP=1 -h 127.0.0.1 -U atlas -d atlas_restore <<'SQL'
+          GRANT USAGE ON SCHEMA public TO atlas_ledger_trigger_owner;
+          GRANT SELECT ON TABLE public.ledger_journals, public.ledger_journal_lines
+              TO atlas_ledger_trigger_owner;
+          GRANT EXECUTE ON FUNCTION public.atlas_validate_ledger_journal(integer)
+              TO atlas_ledger_trigger_owner;
+          GRANT CREATE ON SCHEMA public TO atlas_ledger_trigger_owner;
+          ALTER FUNCTION public.atlas_ledger_journal_deferred_check()
+              OWNER TO atlas_ledger_trigger_owner;
+          REVOKE CREATE ON SCHEMA public FROM atlas_ledger_trigger_owner;
+          ALTER FUNCTION public.atlas_ledger_journal_deferred_check()
+              SECURITY DEFINER;
+          ALTER FUNCTION public.atlas_ledger_journal_deferred_check()
+              SET search_path = pg_catalog, public, pg_temp;
+          ALTER FUNCTION public.atlas_validate_ledger_journal(integer)
+              SET search_path = pg_catalog, public, pg_temp;
+          DO $restore_internal_function_acl$
+          DECLARE
+              function_signature text;
+              role_name text;
+          BEGIN
+              FOREACH function_signature IN ARRAY ARRAY[
+                  'public.atlas_block_ledger_mutation()',
+                  'public.atlas_ledger_journal_deferred_check()',
+                  'public.atlas_validate_ledger_journal(integer)',
+                  'public.atlas_research_trial_archive_immutable()',
+                  'public.atlas_research_holdout_registry_immutable()'
+              ] LOOP
+                  IF to_regprocedure(function_signature) IS NULL THEN
+                      RAISE EXCEPTION 'restored internal trigger function is missing: %', function_signature;
+                  END IF;
+                  EXECUTE format(
+                      'REVOKE EXECUTE ON FUNCTION %s FROM PUBLIC',
+                      function_signature
+                  );
+                  FOREACH role_name IN ARRAY ARRAY[
+                      'anon', 'authenticated', 'service_role',
+                      'atlas_paper_reader', 'atlas_customer_paper',
+                      'atlas_api_runtime', 'atlas_audit_reader'
+                  ] LOOP
+                      IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = role_name) THEN
+                          EXECUTE format(
+                              'REVOKE EXECUTE ON FUNCTION %s FROM %I',
+                              function_signature,
+                              role_name
+                          );
+                      END IF;
+                  END LOOP;
+              END LOOP;
+              EXECUTE 'GRANT EXECUTE ON FUNCTION public.atlas_validate_ledger_journal(integer) TO atlas_ledger_trigger_owner';
+
+              IF NOT EXISTS (
+                  SELECT 1 FROM pg_proc p
+                  WHERE p.oid = to_regprocedure('public.atlas_ledger_journal_deferred_check()')
+                    AND p.proowner = (SELECT oid FROM pg_roles WHERE rolname = 'atlas_ledger_trigger_owner')
+                    AND p.prosecdef
+                    AND p.proconfig @> ARRAY['search_path=pg_catalog, public, pg_temp']
+              ) OR (
+                  SELECT count(*) FROM pg_proc p
+                  WHERE p.proowner = (SELECT oid FROM pg_roles WHERE rolname = 'atlas_ledger_trigger_owner')
+              ) <> 1
+                 OR has_schema_privilege('atlas_ledger_trigger_owner', 'public', 'CREATE')
+                 OR NOT has_schema_privilege('atlas_ledger_trigger_owner', 'public', 'USAGE')
+                 OR NOT has_table_privilege('atlas_ledger_trigger_owner', 'public.ledger_journals', 'SELECT')
+                 OR NOT has_table_privilege('atlas_ledger_trigger_owner', 'public.ledger_journal_lines', 'SELECT')
+                 OR has_table_privilege('atlas_ledger_trigger_owner', 'public.ledger_journals', 'INSERT')
+                 OR has_table_privilege('atlas_ledger_trigger_owner', 'public.ledger_journals', 'UPDATE')
+                 OR has_table_privilege('atlas_ledger_trigger_owner', 'public.ledger_journals', 'DELETE')
+                 OR has_table_privilege('atlas_ledger_trigger_owner', 'public.ledger_journal_lines', 'INSERT')
+                 OR has_table_privilege('atlas_ledger_trigger_owner', 'public.ledger_journal_lines', 'UPDATE')
+                 OR has_table_privilege('atlas_ledger_trigger_owner', 'public.ledger_journal_lines', 'DELETE')
+                 OR NOT has_function_privilege(
+                      'atlas_ledger_trigger_owner',
+                      'public.atlas_validate_ledger_journal(integer)',
+                      'EXECUTE'
+                 ) THEN
+                  RAISE EXCEPTION 'restored trigger owner does not match its restricted ownership/ACL boundary';
+              END IF;
+
+              FOREACH function_signature IN ARRAY ARRAY[
+                  'public.atlas_block_ledger_mutation()',
+                  'public.atlas_ledger_journal_deferred_check()',
+                  'public.atlas_validate_ledger_journal(integer)',
+                  'public.atlas_research_trial_archive_immutable()',
+                  'public.atlas_research_holdout_registry_immutable()'
+              ] LOOP
+                  IF EXISTS (
+                      SELECT 1
+                      FROM pg_proc p
+                      CROSS JOIN LATERAL aclexplode(
+                          COALESCE(p.proacl, acldefault('f', p.proowner))
+                      ) acl
+                      WHERE p.oid = to_regprocedure(function_signature)
+                        AND acl.grantee = 0
+                        AND acl.privilege_type = 'EXECUTE'
+                  ) THEN
+                      RAISE EXCEPTION 'restored internal function remains executable by PUBLIC: %', function_signature;
+                  END IF;
+
+                  FOREACH role_name IN ARRAY ARRAY[
+                      'anon', 'authenticated', 'service_role',
+                      'atlas_paper_reader', 'atlas_customer_paper',
+                      'atlas_api_runtime', 'atlas_audit_reader'
+                  ] LOOP
+                      IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = role_name)
+                         AND has_function_privilege(role_name, function_signature, 'EXECUTE') THEN
+                          RAISE EXCEPTION 'restored internal function remains executable by %: %',
+                              role_name, function_signature;
+                      END IF;
+                  END LOOP;
+              END LOOP;
+          END
+          $restore_internal_function_acl$;
+          SQL
           restored_head="$(PGPASSWORD=test_password psql -v ON_ERROR_STOP=1 -At \
             -h 127.0.0.1 -U atlas -d atlas_restore -c 'SELECT version_num FROM alembic_version')"
           expected_head="$(python -m alembic heads | awk '{print $1}')"
@@ -797,6 +914,61 @@ jobs:
           DATABASE_URL=postgresql+asyncpg://atlas:test_password@127.0.0.1:5432/atlas_restore \
             ATLAS_POSTGRES_URL=postgresql+asyncpg://atlas:test_password@127.0.0.1:5432/atlas_restore \
             PYTHONPATH=. python scripts/postgres_restore_drill.py --phase verify
+          # Exercise migration 0059, the legacy downgrade across 0040, and
+          # re-upgrade through 0041 as a non-superuser using Supabase's exact
+          # non-inheriting/non-SETtable control-plane membership shape.
+          PGPASSWORD=test_password psql -X -v ON_ERROR_STOP=1 -h 127.0.0.1 -U atlas -d postgres <<'SQL'
+          DO $create_supabase_migration_probe_roles$
+          BEGIN
+              IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'postgres') THEN
+                  ALTER ROLE postgres LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS
+                      PASSWORD 'test_password';
+              ELSE
+                  CREATE ROLE postgres LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS
+                      PASSWORD 'test_password';
+              END IF;
+              IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'supabase_admin') THEN
+                  CREATE ROLE supabase_admin NOLOGIN CREATEROLE;
+              END IF;
+          END
+          $create_supabase_migration_probe_roles$;
+          GRANT atlas_ledger_trigger_owner TO postgres
+              WITH ADMIN OPTION, INHERIT FALSE, SET FALSE
+              GRANTED BY supabase_admin;
+          SQL
+          PGPASSWORD=test_password createdb -h 127.0.0.1 -U atlas -O postgres atlas_migration_probe
+          docker run --rm --network host --user "$(id -u):$(id -g)" -e PGPASSWORD=test_password -v /tmp:/tmp \
+            docker.io/library/postgres:17-alpine pg_restore --exit-on-error --no-owner --no-acl \
+            --role=postgres -h 127.0.0.1 -U atlas -d atlas_migration_probe /tmp/atlas-ci.dump
+          PGPASSWORD=test_password psql -X -v ON_ERROR_STOP=1 -h 127.0.0.1 -U postgres -d atlas_migration_probe \
+            -c "UPDATE alembic_version SET version_num = '0058_customer_paper_rls_and_index_hardening'"
+          DATABASE_URL=postgresql+asyncpg://postgres:test_password@127.0.0.1:5432/atlas_migration_probe \
+            ATLAS_POSTGRES_URL=postgresql+asyncpg://postgres:test_password@127.0.0.1:5432/atlas_migration_probe \
+            PYTHONPATH=. python -m alembic upgrade 0059_research_integrity_controls
+          DATABASE_URL=postgresql+asyncpg://postgres:test_password@127.0.0.1:5432/atlas_migration_probe \
+            ATLAS_POSTGRES_URL=postgresql+asyncpg://postgres:test_password@127.0.0.1:5432/atlas_migration_probe \
+            PYTHONPATH=. python -m alembic downgrade 0039_otp_and_customer_ownership_hardening
+          DATABASE_URL=postgresql+asyncpg://postgres:test_password@127.0.0.1:5432/atlas_migration_probe \
+            ATLAS_POSTGRES_URL=postgresql+asyncpg://postgres:test_password@127.0.0.1:5432/atlas_migration_probe \
+            PYTHONPATH=. python -m alembic upgrade 0041_runtime_schema_repairs
+          PGPASSWORD=test_password psql -X -v ON_ERROR_STOP=1 -h 127.0.0.1 -U postgres -d atlas_migration_probe <<'SQL'
+          DO $verify_legacy_migration_owner_handoff$
+          BEGIN
+              IF (SELECT version_num FROM alembic_version)
+                    <> '0041_runtime_schema_repairs' THEN
+                  RAISE EXCEPTION 'legacy migration replay stopped at an unexpected revision';
+              END IF;
+              IF NOT EXISTS (
+                  SELECT 1 FROM pg_proc
+                  WHERE oid = to_regprocedure('public.atlas_ledger_journal_deferred_check()')
+                    AND proowner = (SELECT oid FROM pg_roles WHERE rolname = 'postgres')
+              ) THEN
+                  RAISE EXCEPTION '0041 replay did not restore wrapper ownership to the non-superuser migration role';
+              END IF;
+          END
+          $verify_legacy_migration_owner_handoff$;
+          SQL
+          PGPASSWORD=test_password dropdb -h 127.0.0.1 -U atlas atlas_migration_probe
           PGPASSWORD=test_password dropdb -h 127.0.0.1 -U atlas atlas_restore
           rm -f /tmp/atlas-ci.dump
       - name: Python lint (strict)
