@@ -1323,7 +1323,8 @@ def test_existing_customer_profile_with_unconfirmed_auth_email_is_denied(monkeyp
 
 
 
-def test_existing_customer_ordinary_jwt_without_confirmation_claim_skips_auth(monkeypatch):
+@pytest.mark.parametrize("jwt_email", ["stored@example.test", None])
+def test_existing_customer_ordinary_jwt_without_confirmation_claim_skips_auth(monkeypatch, jwt_email):
     profile = SimpleNamespace(
         id=991,
         auth_user_id="existing-customer-ordinary-jwt",
@@ -1345,11 +1346,13 @@ def test_existing_customer_ordinary_jwt_without_confirmation_claim_skips_auth(mo
 
     async def claims(_authorization, *, require_aal2=True):
         # Ordinary Supabase access tokens do not include email_confirmed_at.
-        return {
+        claims_payload = {
             "sub": "existing-customer-ordinary-jwt",
-            "email": "stored@example.test",
             "user_metadata": {},
         }
+        if jwt_email is not None:
+            claims_payload["email"] = jwt_email
+        return claims_payload
 
     auth_calls = []
 
