@@ -27,6 +27,9 @@ class Settings(BaseSettings):
     docs_enabled: bool = False
     # Maximum accepted HTTP request body size in bytes. Zero disables the cap only in dev/test.
     max_request_body_bytes: int = 2_097_152
+    # Slow mobile uploads need configurable idle and total buffering deadlines.
+    request_body_idle_timeout_seconds: float = 5.0
+    request_body_total_timeout_seconds: float = 60.0
 
     # Customer authentication and funding. Supabase Auth is authoritative for customer identity.
     supabase_url: str = ""
@@ -44,6 +47,14 @@ class Settings(BaseSettings):
     readyz_cache_seconds: float = 5.0
     # A failed readiness result must fail deployment probes in staging/production.
     readyz_fail_when_not_ready: bool = True
+
+    @field_validator("request_body_idle_timeout_seconds", "request_body_total_timeout_seconds")
+    @classmethod
+    def _validate_request_body_timeouts(cls, value: float) -> float:
+        parsed = float(value)
+        if not math.isfinite(parsed) or parsed <= 0:
+            raise ValueError("request body timeouts must be finite and positive")
+        return parsed
 
     @field_validator("ml_threads")
     @classmethod
@@ -653,6 +664,9 @@ class Settings(BaseSettings):
             raise ValueError("DOCS_ENABLED must remain false in production")
         if self.max_request_body_bytes < 0:
             raise ValueError("MAX_REQUEST_BODY_BYTES must be >= 0")
+        if self.request_body_total_timeout_seconds < self.request_body_idle_timeout_seconds:
+            raise ValueError("REQUEST_BODY_TOTAL_TIMEOUT_SECONDS must be >= REQUEST_BODY_IDLE_TIMEOUT_SECONDS")
+
         if self.environment in {"staging", "production"} and self.max_request_body_bytes == 0:
             raise ValueError("MAX_REQUEST_BODY_BYTES must be > 0 in staging and production")
         if self.binance_customer_subaccounts_enabled:
