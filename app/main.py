@@ -4053,7 +4053,10 @@ async def get_customer(
 
     email = str(claims.get("email") or "").strip().lower()[:320]
     jwt_email_missing = not email
-    jwt_email_unconfirmed = not bool(claims.get("email_confirmed_at"))
+    # Supabase access tokens normally omit email_confirmed_at. Only an explicit
+    # falsy claim is a signal to recheck Auth; absence must not add an Auth call
+    # to every customer request.
+    jwt_email_unconfirmed = "email_confirmed_at" in claims and not bool(claims.get("email_confirmed_at"))
     metadata = claims.get("user_metadata") if isinstance(claims.get("user_metadata"), dict) else {}
     name = str(metadata.get("full_name") or metadata.get("name") or "").strip()[:160]
 
@@ -4068,7 +4071,7 @@ async def get_customer(
     # Keyless Edge provisioning leaves encrypted PII empty. Verify Auth and
     # backfill the email when the existing profile has no encrypted email.
     # Every Auth-backed identity lookup or email backfill requires a confirmed
-    # Auth email. A signed JWT without an explicit confirmation timestamp is
+    # Auth email. A signed JWT that explicitly reports an unconfirmed email is
     # rechecked against the current Auth record, even for an existing profile.
     needs_auth_identity = (
         jwt_email_missing
@@ -7283,6 +7286,7 @@ async def _record_customer_equity_snapshot(
     equity: float,
     cash_equity: float | None,
     observed_at: datetime | None = None,
+    valuation_source: str = "TRADING_ACCOUNT_EQUITY",
 ) -> None:
     """Append one verified account-equity observation per customer per 15-minute bucket."""
     equity_value = float(equity)
@@ -7308,7 +7312,7 @@ async def _record_customer_equity_snapshot(
         "equity": equity_value,
         "cash_equity": cash_value,
         "currency": "USDT",
-        "valuation_source": "TRADING_ACCOUNT_EQUITY",
+        "valuation_source": valuation_source,
     }
     dialect = db.get_bind().dialect.name
     if dialect == "postgresql":
@@ -7344,6 +7348,7 @@ async def _record_customer_equity_snapshot_best_effort(
     customer_id: int,
     equity: float,
     cash_equity: float | None,
+    valuation_source: str = "TRADING_ACCOUNT_EQUITY",
 ) -> bool:
     """Record chart history in its own session without affecting portfolio reads."""
     try:
@@ -7353,6 +7358,7 @@ async def _record_customer_equity_snapshot_best_effort(
                 customer_id=customer_id,
                 equity=equity,
                 cash_equity=cash_equity,
+                valuation_source=valuation_source,
             )
         return True
     except Exception:
@@ -7387,14 +7393,17 @@ async def customer_portfolio(authorization: str | None = Header(default=None)):
                 "locked_minor_units": wallet_balance["locked_minor_units"],
                 "minor_units_scale": wallet_balance["minor_units_scale"],
             })
-        if account is not None:
-            await _record_customer_equity_snapshot_best_effort(
-                customer_id=profile.id,
-                equity=float(account.equity),
-                cash_equity=balance_api["available"],
-            )
+        # Record the same equity this response displays, including the balance
+        # fallback for funded customers who have no trading account yet.
+        displayed_equity = float(account.equity) if account else balance_api["total"]
+        await _record_customer_equity_snapshot_best_effort(
+            customer_id=profile.id,
+            equity=float(displayed_equity),
+            cash_equity=balance_api["available"],
+            valuation_source="TRADING_ACCOUNT_EQUITY" if account is not None else "CUSTOMER_BALANCE_TOTAL",
+        )
         return {
-            "equity": float(account.equity) if account else balance_api["total"],
+            "equity": displayed_equity,
             "cash_equity": balance_api["available"],
             "reserved_margin": balance_api["trading_reserved"],
             "withdrawal_reserved": balance_api["withdrawal_reserved"],
