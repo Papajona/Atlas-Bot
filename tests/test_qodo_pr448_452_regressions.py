@@ -90,7 +90,8 @@ def test_withdrawal_review_resolves_empty_encrypted_email_from_auth_admin():
     assert '"/auth/v1/admin/users/' in admin_user
     assert "response.status_code == 404" in admin_user
     assert 'str(user.get("id") or "") != user_id' in admin_user
-    assert "_resolve_withdrawal_auth_email(auth_id)" in route
+    assert "_resolve_withdrawal_auth_emails_bounded(pending_ids)" in route
+    assert "async def _resolve_withdrawal_auth_email(" in source
     assert '"customer_email_status": email_status' in route
     assert "AUTH_LOOKUP_NOT_CONFIGURED" in route
     assert "AUTH_LOOKUP_UNAVAILABLE" in route
@@ -241,7 +242,9 @@ def test_new_customer_profiles_fail_closed_while_legacy_identities_remain():
     ]
     assert "has_unmapped_legacy_customer_identity(db)" in get_customer
     assert "if profile is None and identity_review_required:" in get_customer
-    assert 'profile.status = "PENDING_IDENTITY_REVIEW"' not in get_customer
+    assert 'profile.status = "PENDING_IDENTITY_REVIEW"' in get_customer
+    assert "await _quarantine_customer_identity_review(profile.id)" in get_customer
+    assert "await quarantine_db.commit()" in source
 
     edge = (ROOT / "supabase/functions/customer-profile-provision/index.ts").read_text(encoding="utf-8")
     provisioning = edge[
