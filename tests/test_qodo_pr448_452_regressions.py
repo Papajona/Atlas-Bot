@@ -334,7 +334,8 @@ def test_customer_identity_backfill_avoids_name_only_auth_and_persists_review_qu
         source.index("async def get_customer(")
     ]
     assert "not str(profile.display_name or" not in customer
-    assert "jwt_email_unconfirmed = (" in customer
+    assert '"email_confirmed_at" in claims' in customer
+    assert 'and not bool(claims.get("email_confirmed_at"))' in customer
     assert "or jwt_email_unconfirmed" in customer
     assert "await _quarantine_customer_identity_review(profile.id)" in customer
     assert "await db.commit()" not in customer

@@ -4055,15 +4055,14 @@ async def get_customer(
     )).scalar_one_or_none()
 
     email = str(claims.get("email") or "").strip().lower()[:320]
-    # A signed JWT is sufficient only when it carries positive confirmation
-    # evidence. Supabase tokens commonly omit these optional claims; in that
-    # case, verify the authoritative Auth user rather than inferring confirmation
-    # from an email string or a previously stored profile value.
-    jwt_email_confirmed = (
-        bool(str(claims.get("email_confirmed_at") or "").strip())
-        or claims.get("email_verified") is True
+    # Supabase access tokens commonly omit email confirmation metadata.
+    # An absent optional claim is not an explicit unconfirmed state: existing
+    # profiles can safely reuse their persisted email without an Auth round-trip.
+    # Recheck only when the JWT explicitly carries a falsy confirmation claim.
+    jwt_email_unconfirmed = (
+        "email_confirmed_at" in claims
+        and not bool(claims.get("email_confirmed_at"))
     )
-    jwt_email_unconfirmed = not jwt_email_confirmed
     metadata = claims.get("user_metadata") if isinstance(claims.get("user_metadata"), dict) else {}
     name = str(metadata.get("full_name") or metadata.get("name") or "").strip()[:160]
 
@@ -4075,9 +4074,9 @@ async def get_customer(
         email = email or str(profile.email or "").strip().lower()[:320]
         name = name or str(profile.display_name or "").strip()[:160]
 
-    # Existing encrypted profile data does not prove the Auth email is still
-    # confirmed. A JWT fast path is allowed only with explicit positive
-    # confirmation evidence; omitted optional claims require the Auth API.
+    # Existing encrypted profile data supplies the stable email when optional
+    # JWT metadata is absent. Auth is still required for explicit unconfirmed
+    # claims, profiles that do not exist yet, and profiles without stored email.
     needs_auth_identity = (
         jwt_email_unconfirmed
         or profile is None

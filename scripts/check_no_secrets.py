@@ -70,7 +70,7 @@ TRIPLE_QUOTED_SOURCE_ASSIGNMENT = re.compile(
 PLACEHOLDERS = {
     "changeme", "change-me", "example", "placeholder", "your-secret", "your-key",
     "test-password", "verification-password", "verification", "atlas-ci", "fake-key",
-    "generate_a_fernet_key_and_store_in_secret_manager", "fixture", "ci-only",
+    "generate_a_fernet_key_and_store_in_secret_manager", "fixture",
     "paper_test_password", "test_password", "distinct-paper-secret",
     "different-primary-secret", "legacy-secret", "supported-review-key",
     "legacy-hosted-provider", "must-not-become-a-helper-setting", "must-not-be-persisted",

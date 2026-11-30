@@ -32,7 +32,7 @@ def test_secret_scanner_allows_github_secret_references_but_flags_literal_values
 
     findings = check_no_secrets.scan()
 
-    assert findings == ["workflow.yml:4: credential-like assignment"]
+    assert findings == ["workflow.yml:4: seed/private-key assignment"]
 
 
 def test_secret_scanner_detects_dockerfile_and_procfile_credentials(tmp_path, monkeypatch):
@@ -1646,7 +1646,7 @@ def test_secret_scanner_detects_embedded_recovery_phrase_in_env_local(
 ):
     phrase = " ".join(["abandon"] * 11 + ["about"])
     (tmp_path / ".env.local").write_text(
-        'WALLET_CONFIG="mnemonic: ' + phrase + '"\\n',
+        'WALLET_CONFIG="mnemonic: ' + phrase + '"\n',
         encoding="utf-8",
     )
     monkeypatch.setattr(check_no_secrets, "ROOT", tmp_path)
