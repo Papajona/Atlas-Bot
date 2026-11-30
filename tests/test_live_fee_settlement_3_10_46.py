@@ -80,6 +80,7 @@ def test_missing_fee_data_is_estimated_but_withheld_until_authoritative_true_up(
             assert cumulative == Decimal("0")
             assert quality == "estimated"
             assert t.fee_reconciliation_pending is True
+            assert t.fee_reconciliation_retryable is False
             await execution._post_live_fee(
                 db, t, estimated, cumulative, quality, note
             )
@@ -105,6 +106,7 @@ def test_missing_fee_data_is_estimated_but_withheld_until_authoritative_true_up(
             assert final_total == Decimal("3.300000")
             assert final_quality == "exact"
             assert t.fee_reconciliation_pending is False
+            assert t.fee_reconciliation_retryable is False
             await execution._post_live_fee(
                 db, t, exact, final_total, final_quality, final_note
             )
@@ -215,6 +217,8 @@ def test_unknown_fee_currency_is_withheld_then_authoritative_snapshot_settles_ex
             assert withheld == Decimal("0")
             assert cumulative == Decimal("0")
             assert quality == UNVERIFIED
+            assert trade.fee_reconciliation_pending is True
+            assert trade.fee_reconciliation_retryable is True
             await execution._post_live_fee(db, trade, withheld, cumulative, quality, note)
             await db.commit()
 
@@ -241,6 +245,7 @@ def test_unknown_fee_currency_is_withheld_then_authoritative_snapshot_settles_ex
             balance = (await db.execute(select(CustomerLedgerAccount))).scalar_one()
             assert balance.available == Decimal("999.75")
             assert trade.fee_reconciliation_pending is False
+            assert trade.fee_reconciliation_retryable is False
             incident = (await db.execute(
                 select(Incident).where(
                     Incident.incident_key == f"LIVE_FEE_UNVERIFIED:{trade.id}"
@@ -302,6 +307,7 @@ def test_terminal_fee_reconciliation_is_included_in_customer_scheduler_query():
         source.index("# Always run the crypto scope", source.index("async def reconcile_customers"))
     ]
     assert "Trade.fee_reconciliation_pending.is_(True)" in scheduler
+    assert "Trade.fee_reconciliation_retryable.is_(True)" in scheduler
     assert 'Trade.status.in_(["PENDING", "OPEN", "PARTIAL", "UNKNOWN"])' in scheduler
     assert "or_(" in scheduler
 
@@ -315,6 +321,7 @@ def test_terminal_fee_reconciliation_is_included_in_customer_scheduler_query():
     assert "or_(" in reconcile
     assert 'Trade.status.in_(["PENDING", "OPEN", "PARTIAL", "UNKNOWN"])' in reconcile
     assert "Trade.fee_reconciliation_pending.is_(True)" in reconcile
+    assert "Trade.fee_reconciliation_retryable.is_(True)" in reconcile
 
     main_source = (Path(__file__).resolve().parents[1] / "app" / "main.py").read_text(
         encoding="utf-8"
@@ -1407,6 +1414,7 @@ def test_authoritative_trade_history_fee_requires_exact_order_and_all_filled_qua
     enriched = execution._merge_authoritative_trade_history_fee(
         order, history, expected_order_id="order-history-1",
         stored_filled_quantity="0.3",
+        symbol="BTC/USDT",
     )
     assert enriched is not None
     assert enriched["_atlas_fee_history_complete"] is True
@@ -1416,11 +1424,13 @@ def test_authoritative_trade_history_fee_requires_exact_order_and_all_filled_qua
     incomplete = execution._merge_authoritative_trade_history_fee(
         order, history[:1], expected_order_id="order-history-1",
         stored_filled_quantity="0.3",
+        symbol="BTC/USDT",
     )
     wrong_order = execution._merge_authoritative_trade_history_fee(
         order, [{**history[0], "order": "another-order"}],
         expected_order_id="order-history-1",
         stored_filled_quantity="0.3",
+        symbol="BTC/USDT",
     )
     assert incomplete is None
     assert wrong_order is None
@@ -1440,6 +1450,7 @@ def test_terminal_fee_pending_orders_use_complete_history_in_both_reconcilers():
     ]
     for reconciler in (customer, platform):
         assert "Trade.fee_reconciliation_pending.is_(True)" in reconciler
+        assert "Trade.fee_reconciliation_retryable.is_(True)" in reconciler
         assert "_order_with_verified_trade_history_fee(" in reconciler
 
 
@@ -1482,3 +1493,92 @@ def test_fee_history_reconciler_uses_broker_trade_history_adapter():
     assert calls == [("BTC/USDT", None, 100, {"orderId": "order-101"})]
     assert enriched["_atlas_fee_history_complete"] is True
     assert enriched["fees"] == [{"cost": "0.025", "currency": "USDT"}]
+
+
+
+def test_complete_trade_history_converts_mixed_base_and_quote_fees():
+    order = {
+        "id": "mixed-order",
+        "filled": "0.3",
+        "average": "60000",
+    }
+    history = [
+        {
+            "id": "mixed-fill-1",
+            "order": "mixed-order",
+            "amount": "0.1",
+            "price": "60000",
+            "fee": {"currency": "BTC", "cost": "0.0001"},
+        },
+        {
+            "id": "mixed-fill-2",
+            "order": "mixed-order",
+            "amount": "0.2",
+            "price": "61000",
+            "fee": {"currency": "USDT", "cost": "0.04"},
+        },
+    ]
+    enriched = execution._merge_authoritative_trade_history_fee(
+        order,
+        history,
+        expected_order_id="mixed-order",
+        stored_filled_quantity="0.3",
+        symbol="BTC/USDT",
+    )
+    assert enriched is not None
+    assert enriched["_atlas_fee_history_complete"] is True
+    assert enriched["fees"] == [{"cost": "6.04", "currency": "USDT"}]
+
+
+def test_large_trade_history_reconciles_after_more_than_ten_pages():
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+
+    fills = [
+        {
+            "id": str(index),
+            "order": "large-order",
+            "amount": "0.01",
+            "price": "100",
+            "fee": {"currency": "USDT", "cost": "0.001"},
+        }
+        for index in range(1, 12)
+    ]
+    calls = []
+
+    class Client:
+        has = {"fetchMyTrades": True}
+
+        def fetch_my_trades(self, symbol, since, limit, params):
+            calls.append((symbol, since, limit, dict(params)))
+            cursor = int(params.get("fromId", "1"))
+            return fills[cursor - 1:cursor] if cursor <= len(fills) else []
+
+    wrapper = object.__new__(execution.Broker)
+    wrapper.config = SimpleNamespace(exchange_id="binance")
+    wrapper._read_lock = nullcontext()
+    client = Client()
+    wrapper._c = lambda: client
+
+    enriched = asyncio.run(
+        execution._order_with_verified_trade_history_fee(
+            wrapper,
+            {
+                "id": "large-order",
+                "timestamp": 1_000,
+                "filled": "0.11",
+                "average": "100",
+            },
+            symbol="BTC/USDT",
+            expected_order_id="large-order",
+            stored_filled_quantity="0.11",
+            page_limit=1,
+            max_pages=20,
+        )
+    )
+
+    assert len(calls) == 11
+    assert calls[0] == ("BTC/USDT", None, 1, {"orderId": "large-order"})
+    assert calls[10][3] == {"orderId": "large-order", "fromId": "11"}
+    assert enriched["_atlas_fee_history_complete"] is True
+    assert enriched["fees"] == [{"cost": "0.011", "currency": "USDT"}]
