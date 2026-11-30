@@ -574,22 +574,44 @@ def test_missing_currency_fee_is_not_debited_or_saved_as_authoritative(monkeypat
     assert calls["incident"][0][1]["detail"]["fee_quality"] == UNVERIFIED
 
 
-def test_later_verified_fee_snapshot_charges_only_unsettled_authoritative_delta():
+def test_later_order_snapshot_cannot_clear_unknown_fee_without_complete_history():
     trade = SimpleNamespace(id=7702, customer_id=92, symbol="BTC/USDT", fee=Decimal("0"))
     missing_delta, _cumulative, missing_quality, _note = execution._prepare_live_fee(
         trade, {"fee": {"cost": "0.25"}}, 0.1, 60000, taker_bps=5.5
     )
+    assert missing_quality == UNVERIFIED
     assert missing_delta == Decimal("0")
     assert trade.fee == Decimal("0")
+    assert trade.fee_reconciliation_pending is True
+    assert trade.fee_reconciliation_retryable is True
 
+    # An exact-looking order snapshot is not authoritative for earlier fills.
     delta, cumulative, quality, _note = execution._prepare_live_fee(
         trade, {"fee": {"currency": "USDT", "cost": "0.25"}},
         0.1, 60000, taker_bps=5.5
+    )
+    assert quality == UNVERIFIED
+    assert delta == Decimal("0")
+    assert cumulative == Decimal("0")
+    assert trade.fee == Decimal("0")
+    assert trade.fee_reconciliation_pending is True
+
+    # Only a complete, order-matched history result may release the withheld fee.
+    delta, cumulative, quality, _note = execution._prepare_live_fee(
+        trade,
+        {
+            "fee": {"currency": "USDT", "cost": "0.25"},
+            "_atlas_fee_history_complete": True,
+        },
+        0.1,
+        60000,
+        taker_bps=5.5,
     )
     assert quality == "exact"
     assert delta == Decimal("0.250000")
     assert cumulative == Decimal("0.250000")
     assert trade.fee == Decimal("0.250000")
+    assert trade.fee_reconciliation_pending is False
 
 def test_customer_effective_active_requires_persisted_active_status():
     profile = SimpleNamespace(
