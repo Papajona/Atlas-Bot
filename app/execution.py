@@ -1053,11 +1053,17 @@ async def _apply_reconciled_live_fee_basis(
             position.entry_fee_basis_known = True
 
     affected_entry_ids: set[int] = set()
+    aggregate_fee_adjustments: dict[int, Decimal] = {}
     for row in rows:
         entry_add = entry_fee_by_row.get(row.id, Decimal("0"))
         close_add = closing_fee_by_row.get(row.id, Decimal("0"))
         if entry_add == 0 and close_add == 0:
             continue
+        if str(getattr(row, "lifecycle_status", "")).upper() != "CLOSED":
+            entry_id = int(row.trade_id)
+            aggregate_fee_adjustments[entry_id] = (
+                aggregate_fee_adjustments.get(entry_id, Decimal("0")) + entry_add + close_add
+            )
         meta = _metadata(row)
         try:
             allocated = Decimal(str(meta["allocated_entry_fee"]))
@@ -1105,6 +1111,62 @@ async def _apply_reconciled_live_fee_basis(
         meta["closing_fee"] = str(close_fee)
         row.metadata_json = json.dumps(meta, separators=(",", ":"), default=str)
         affected_entry_ids.add(int(row.trade_id))
+
+    # Risk and dashboard readers consume the final CLOSED aggregate row. A late
+    # correction applied to an earlier partial close must update that summary too,
+    # otherwise corrected fees are invisible to loss and edge-decay gates.
+    for entry_id, fee_adjustment in aggregate_fee_adjustments.items():
+        if fee_adjustment <= 0:
+            continue
+        summary = (await db.execute(
+            select(StrategyOutcome)
+            .where(
+                StrategyOutcome.trade_id == entry_id,
+                StrategyOutcome.lifecycle_status == "CLOSED",
+            )
+            .order_by(StrategyOutcome.sequence.desc(), StrategyOutcome.id.desc())
+            .limit(1)
+            .with_for_update()
+        )).scalar_one_or_none()
+        if summary is None:
+            continue
+        summary.net_pnl = Decimal(str(summary.net_pnl or 0)) - fee_adjustment
+        summary.fee = Decimal(str(summary.fee or 0)) + fee_adjustment
+        try:
+            summary_metadata = json.loads(summary.metadata_json or "{}")
+        except (TypeError, ValueError):
+            summary_metadata = {}
+        if not isinstance(summary_metadata, dict):
+            summary_metadata = {}
+        aggregate_notional = Decimal(str(
+            summary_metadata.get("total_closing_notional")
+            or summary_metadata.get("aggregate_closing_notional")
+            or summary.closing_notional
+            or 0
+        ))
+        all_rows = (await db.execute(
+            select(StrategyOutcome).where(
+                StrategyOutcome.trade_id == entry_id,
+                StrategyOutcome.closing_trade_id.is_not(None),
+            )
+        )).scalars().all()
+        all_fee_bases_known = bool(all_rows) and all(bool(item.fee_basis_complete) for item in all_rows)
+        summary.fee_basis_complete = all_fee_bases_known
+        if all_fee_bases_known and aggregate_notional.is_finite() and aggregate_notional > 0:
+            summary.net_return_bps = float(
+                summary.net_pnl / aggregate_notional * Decimal("10000")
+            )
+            summary_metadata["aggregate_net_return_bps"] = str(summary.net_return_bps)
+            summary_metadata["aggregate_net_pnl"] = str(summary.net_pnl)
+            summary_metadata["net_pnl"] = str(summary.net_pnl)
+        else:
+            summary.net_return_bps = None
+            summary_metadata["aggregate_net_return_bps"] = None
+            summary_metadata["aggregate_net_pnl"] = None
+            summary_metadata["net_pnl"] = None
+        summary_metadata["aggregate_fee_basis_complete"] = all_fee_bases_known
+        summary_metadata["aggregate_fee"] = str(summary.fee)
+        summary.metadata_json = json.dumps(summary_metadata, separators=(",", ":"), default=str)
 
     # Keep the post-trade learning record aligned with the now-corrected outcome
     # ledger. Do not publish a net figure until every outcome in the episode has
