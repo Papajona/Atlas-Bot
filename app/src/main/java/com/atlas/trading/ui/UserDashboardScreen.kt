@@ -99,6 +99,8 @@ fun UserDashboardScreen(
     var selectedAssetClass by remember { mutableStateOf(AssetClass.ALL) }
     var selectedTimeframeDays by remember { mutableIntStateOf(30) } // 7 or 30 days
     var chartCrosshairEnabled by remember { mutableStateOf(true) }
+    // Incremented on every local chart-preference edit so a slower initial GET cannot overwrite it.
+    var chartPreferenceEditVersion by remember { mutableIntStateOf(0) }
     var actionDialogMessage by remember { mutableStateOf<String?>(null) }
     var showPaperTradeDialog by remember { mutableStateOf(false) }
     var paperOrders by remember { mutableStateOf<List<CustomerDataClient.PaperOrder>>(emptyList()) }
@@ -163,11 +165,15 @@ fun UserDashboardScreen(
             selectedTimeframeDays = 30
             chartCrosshairEnabled = true
         } else {
+            val editVersionAtLoad = chartPreferenceEditVersion
             runCatching {
                 CustomerDataClient(backendUrl).loadWorkspacePreferences(token)
             }.onSuccess { preferences ->
-                selectedTimeframeDays = preferences.defaultChartWindowDays
-                chartCrosshairEnabled = preferences.chartCrosshairEnabled
+                // A local edit made while this GET was in flight is newer than the server value it returned.
+                if (chartPreferenceEditVersion == editVersionAtLoad) {
+                    selectedTimeframeDays = preferences.defaultChartWindowDays
+                    chartCrosshairEnabled = preferences.chartCrosshairEnabled
+                }
             }
         }
     }
@@ -176,6 +182,7 @@ fun UserDashboardScreen(
         defaultChartWindowDays: Int? = null,
         crosshairEnabled: Boolean? = null
     ) {
+        chartPreferenceEditVersion += 1
         val token = activeCustomerToken?.takeIf { it.isNotBlank() } ?: return
         if (backendUrl.isBlank()) return
         customerAuthScope.launch {
