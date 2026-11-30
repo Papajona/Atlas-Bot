@@ -238,6 +238,7 @@ class OandaBroker:
         order = data.get("order") or {}
         fill = data.get("orderFillTransaction") or {}
         cancel = data.get("orderCancelTransaction") or {}
+        filled_quantity_reported = fill.get("units") is not None or order.get("filledUnits") is not None
         filled = abs(float(fill.get("units") or order.get("filledUnits") or 0))
         price = float(fill.get("price") or order.get("averagePrice") or order.get("price") or 0)
         state = str(order.get("state") or "").upper()
@@ -245,6 +246,7 @@ class OandaBroker:
             "canceled" if state in {"CANCELLED", "REJECTED"} or cancel else "open")
         return {"id": str(order.get("id") or order_id), "status": status, "filled": filled,
                 "average": price, "price": price,
+                "_atlas_filled_quantity_reported": filled_quantity_reported,
                 "clientOrderId": str((order.get("clientExtensions") or {}).get("id") or "")}
 
     def fetch_order_fee_history(

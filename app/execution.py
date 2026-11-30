@@ -3956,11 +3956,13 @@ def _merge_authoritative_trade_history_fee(
                 cost = Decimal(str(fee_row.get("cost")))
             except (TypeError, ValueError, ArithmeticError):
                 return None
-            currency = str(fee_row.get("currency") or "").strip().upper()
-            if not cost.is_finite() or not currency:
+            if not cost.is_finite():
                 return None
             if cost <= 0:
                 continue
+            currency = str(fee_row.get("currency") or "").strip().upper()
+            if not currency:
+                return None
             if currency == quote_currency:
                 fill_fee_quote += cost
             elif currency == base_currency:
@@ -4128,8 +4130,21 @@ async def _order_with_verified_trade_history_fee(
             from_id_cursor = next_from_id
             continue
 
-        if not page_ids or not new_page_ids:
+        if not page_ids:
             break
+        if not new_page_ids:
+            # Several venues repeat a full page when fills share the inclusive
+            # since timestamp. Do not skip the timestamp boundary: certify only
+            # when unique, order-matched fills already explain the full
+            # persisted terminal quantity.
+            boundary_complete = _merge_authoritative_trade_history_fee(
+                order,
+                collected,
+                expected_order_id=order_id,
+                stored_filled_quantity=stored_filled_quantity,
+                symbol=symbol,
+            )
+            return boundary_complete if boundary_complete is not None else order
         timestamps: list[int] = []
         for fill in page:
             try:
@@ -4155,6 +4170,89 @@ async def _order_with_verified_trade_history_fee(
         symbol=symbol,
     )
     return enriched if enriched is not None else order
+
+async def _fetch_oanda_order_fee_history_or_none(
+    broker,
+    order_id: str,
+    symbol: str,
+    stored_filled_quantity: Any,
+    *,
+    trade_id: int | None = None,
+) -> list[dict[str, Any]] | None:
+    """Fetch authoritative OANDA fee evidence without blocking normal order updates."""
+    try:
+        history = await asyncio.to_thread(
+            broker.fetch_order_fee_history,
+            order_id,
+            symbol,
+            stored_filled_quantity,
+        )
+        return history if isinstance(history, list) else None
+    except Exception:
+        logging.getLogger(__name__).warning(
+            "oanda_fee_history_lookup_failed trade_id=%s order_id=%s",
+            trade_id,
+            order_id,
+            exc_info=True,
+        )
+        return None
+
+
+def _merge_verified_oanda_fee_history(
+    order: dict[str, Any],
+    history: list[dict[str, Any]] | None,
+    *,
+    expected_order_id: str,
+    stored_filled_quantity: Any,
+    symbol: str,
+) -> dict[str, Any] | None:
+    """Apply exact OANDA fill quantity/price only when transaction evidence agrees."""
+    if not isinstance(history, list) or not history:
+        return None
+    try:
+        total_quantity = Decimal("0")
+        total_notional = Decimal("0")
+        for fill in history:
+            amount = Decimal(str(fill.get("amount")))
+            price = Decimal(str(fill.get("price")))
+            if not amount.is_finite() or amount <= 0 or not price.is_finite() or price <= 0:
+                return None
+            total_quantity += amount
+            total_notional += amount * price
+        if total_quantity <= 0:
+            return None
+        weighted_price = total_notional / total_quantity
+    except (AttributeError, TypeError, ValueError, ArithmeticError):
+        return None
+
+    # If order-detail explicitly included a quantity, the transaction must agree.
+    # A fillingTransactionID must not silently override a conflicting quantity.
+    if bool(order.get("_atlas_filled_quantity_reported")):
+        try:
+            reported_quantity = Decimal(str(order.get("filled")))
+        except (TypeError, ValueError, ArithmeticError):
+            return None
+        if (
+            not reported_quantity.is_finite()
+            or abs(reported_quantity - total_quantity) > Decimal("0.000000001")
+        ):
+            return None
+
+    enriched = _merge_authoritative_trade_history_fee(
+        order,
+        history,
+        expected_order_id=expected_order_id,
+        stored_filled_quantity=stored_filled_quantity,
+        symbol=symbol,
+    )
+    if enriched is None:
+        return None
+    if not bool(order.get("_atlas_filled_quantity_reported")):
+        enriched["filled"] = float(total_quantity)
+        enriched["average"] = float(weighted_price)
+        enriched["price"] = float(weighted_price)
+    return enriched
+
 
 async def _apply_broker_snapshot(db, trade: Trade, order: dict[str, Any]):
     """Apply one broker snapshot without guessing an execution outcome.
@@ -4536,19 +4634,20 @@ async def reconcile(exchange: str, symbol: str | None = None) -> dict[str, Any]:
             if fee_pending:
                 expected_fee_order_id = str(broker_order_id or order.get("id") or "")
                 if is_oanda:
-                    history = await asyncio.to_thread(
-                        broker.fetch_order_fee_history,
+                    history = await _fetch_oanda_order_fee_history_or_none(
+                        broker,
                         expected_fee_order_id,
                         trade_symbol,
                         stored_filled_quantity,
+                        trade_id=trade_id,
                     )
-                    verified_order = _merge_authoritative_trade_history_fee(
+                    verified_order = _merge_verified_oanda_fee_history(
                         order,
-                        history or [],
+                        history,
                         expected_order_id=expected_fee_order_id,
                         stored_filled_quantity=stored_filled_quantity,
                         symbol=trade_symbol,
-                    ) if history else None
+                    )
                     if verified_order is not None:
                         order = verified_order
                 else:
