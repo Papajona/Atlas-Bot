@@ -44,6 +44,14 @@ class DashboardNavigationAndSettingsTest {
     }
 
     @Test
+    fun chartSelectionStaysWithinCurrentPointRange() {
+        assertEquals(0, safeEquityChartSelectedIndex(-1, 3))
+        assertEquals(2, safeEquityChartSelectedIndex(8, 3))
+        assertEquals(2, safeEquityChartSelectedIndex(null, 3))
+        assertNull(safeEquityChartSelectedIndex(0, 0))
+    }
+
+    @Test
     fun dashboardDoesNotFabricateHistoricalEquityData() {
         // Historical values must come from an authenticated customer API, never a generated demo curve.
         assertTrue(generate30DayEquityData().isEmpty())
