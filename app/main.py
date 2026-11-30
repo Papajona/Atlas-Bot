@@ -4055,7 +4055,6 @@ async def get_customer(
     )).scalar_one_or_none()
 
     email = str(claims.get("email") or "").strip().lower()[:320]
-    jwt_email_missing = not email
     jwt_email_unconfirmed = (
         ("email_confirmed_at" in claims and not bool(claims.get("email_confirmed_at")))
         or claims.get("email_verified") is False
@@ -4076,8 +4075,7 @@ async def get_customer(
     # A JWT email is rejected only when the token explicitly marks it unconfirmed;
     # an absent optional confirmation claim does not force an Auth request.
     needs_auth_identity = (
-        jwt_email_missing
-        or jwt_email_unconfirmed
+        jwt_email_unconfirmed
         or profile is None
         or not str(profile.email or "").strip()
     )
