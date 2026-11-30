@@ -127,33 +127,36 @@ async def capture_strategy_prompt(
 
     now = datetime.now(timezone.utc)
     try:
-        # Serialize concurrent submissions per customer so the daily cap cannot be
-        # bypassed by two requests that both observe the same previous count.
-        await lock_customer_benchmark_captures(db, customer_id)
-        recent = int((await db.execute(
-            select(func.count(BenchmarkPromptCapture.id)).where(
-                BenchmarkPromptCapture.customer_id == customer_id,
-                BenchmarkPromptCapture.created_at >= now - timedelta(hours=24),
-                BenchmarkPromptCapture.expires_at > now,
-            )
-        )).scalar_one() or 0)
-        if recent >= MAX_CAPTURES_PER_24_HOURS:
-            return {"status": "SKIPPED_DAILY_LIMIT"}
-        row = BenchmarkPromptCapture(
-            customer_id=customer_id,
-            prompt_ciphertext=encrypted_prompt,
-            native_output_ciphertext=encrypted_output,
-            consent_version=CONSENT_VERSION,
-            consented_at=now,
-            asset=asset,
-            symbol=symbol,
-            exchange=exchange,
-            timeframe=timeframe,
-            native_ai_version=str(settings.app_version or "")[:80],
-            created_at=now,
-            expires_at=now + timedelta(days=RETENTION_DAYS),
-        )
+        # Every optional-storage query and write is isolated from the caller's
+        # strategy transaction. A failed PostgreSQL statement aborts its current
+        # transaction; rolling back this savepoint keeps strategy persistence usable.
         async with db.begin_nested():
+            # Serialize concurrent submissions per customer so the daily cap cannot
+            # be bypassed by two requests that both observe the same previous count.
+            await lock_customer_benchmark_captures(db, customer_id)
+            recent = int((await db.execute(
+                select(func.count(BenchmarkPromptCapture.id)).where(
+                    BenchmarkPromptCapture.customer_id == customer_id,
+                    BenchmarkPromptCapture.created_at >= now - timedelta(hours=24),
+                    BenchmarkPromptCapture.expires_at > now,
+                )
+            )).scalar_one() or 0)
+            if recent >= MAX_CAPTURES_PER_24_HOURS:
+                return {"status": "SKIPPED_DAILY_LIMIT"}
+            row = BenchmarkPromptCapture(
+                customer_id=customer_id,
+                prompt_ciphertext=encrypted_prompt,
+                native_output_ciphertext=encrypted_output,
+                consent_version=CONSENT_VERSION,
+                consented_at=now,
+                asset=asset,
+                symbol=symbol,
+                exchange=exchange,
+                timeframe=timeframe,
+                native_ai_version=str(settings.app_version or "")[:80],
+                created_at=now,
+                expires_at=now + timedelta(days=RETENTION_DAYS),
+            )
             db.add(row)
             await db.flush()
     except Exception:
