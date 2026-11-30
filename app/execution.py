@@ -1814,12 +1814,19 @@ async def _apply_fill_to_position(
     delta = max(0.0, new_filled - trade.filled_quantity)
     if delta <= 0 or fill_price <= 0:
         if current_fill_fee_verified:
-            await _apply_reconciled_live_fee_basis(
-                db, trade, Decimal(str(current_fill_fee)),
-                include_verified_components=(
-                    Decimal(str(new_filled)) == previous_filled_quantity
-                ),
-            )
+            verified_fee = Decimal(str(current_fill_fee or 0))
+            if not verified_fee.is_finite() or verified_fee < 0:
+                raise ValueError("verified current fill fee must be finite and non-negative")
+            # A verified zero-fee snapshot on an order with no fill has no
+            # lifecycle quantity to allocate. Do not invoke the fee allocator
+            # for zero; a positive fee still fails closed without fill evidence.
+            if verified_fee > 0:
+                await _apply_reconciled_live_fee_basis(
+                    db, trade, verified_fee,
+                    include_verified_components=(
+                        Decimal(str(new_filled)) == previous_filled_quantity
+                    ),
+                )
         trade.filled_quantity = new_filled
         trade.remaining_quantity = max(0.0, trade.requested_quantity - new_filled)
         return 0.0
