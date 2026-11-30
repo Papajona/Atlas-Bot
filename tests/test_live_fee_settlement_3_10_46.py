@@ -1441,3 +1441,44 @@ def test_terminal_fee_pending_orders_use_complete_history_in_both_reconcilers():
     for reconciler in (customer, platform):
         assert "Trade.fee_reconciliation_pending.is_(True)" in reconciler
         assert "_order_with_verified_trade_history_fee(" in reconciler
+
+
+
+def test_fee_history_reconciler_uses_broker_trade_history_adapter():
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+
+    calls = []
+    fill = {
+        "id": "fill-101",
+        "order": "order-101",
+        "amount": "0.1",
+        "fee": {"currency": "USDT", "cost": "0.025"},
+    }
+
+    class Client:
+        has = {"fetchMyTrades": True}
+
+        def fetch_my_trades(self, symbol, since, limit, params):
+            calls.append((symbol, since, limit, params))
+            return [fill]
+
+    wrapper = object.__new__(execution.Broker)
+    wrapper.config = SimpleNamespace(exchange_id="binance")
+    wrapper._read_lock = nullcontext()
+    client = Client()
+    wrapper._c = lambda: client
+
+    enriched = __import__("asyncio").run(
+        execution._order_with_verified_trade_history_fee(
+            wrapper,
+            {"id": "order-101", "timestamp": 1_000, "filled": "0.1"},
+            symbol="BTC/USDT",
+            expected_order_id="order-101",
+            stored_filled_quantity="0.1",
+        )
+    )
+
+    assert calls == [("BTC/USDT", None, 100, {"orderId": "order-101"})]
+    assert enriched["_atlas_fee_history_complete"] is True
+    assert enriched["fees"] == [{"cost": "0.025", "currency": "USDT"}]
