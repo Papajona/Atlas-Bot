@@ -55,9 +55,9 @@ def test_secret_scanner_detects_credentials_in_docs_android_and_private_key_file
         encoding="utf-8",
     )
 
-    seed_marker_value = "ci-only-" + "rotated-seed-material-123456789"
+    fixture_material = "ci-only-" + "rotated-seed-material-123456789"
     (tmp_path / "wallet.env").write_text(
-        "private" + "_key=" + seed_marker_value + "\n",
+        "private" + "_key=" + fixture_material + "\n",
         encoding="utf-8",
     )
 
