@@ -122,6 +122,7 @@ def test_benchmark_consent_is_reset_after_each_request_and_on_prompt_edits():
 def test_benchmark_capture_runtime_role_has_only_required_table_access():
     migration = (ROOT / "alembic/versions/0062_customer_benchmark_capture.py").read_text(encoding="utf-8")
     provision = (ROOT / "scripts/provision_atlas_api_runtime.sql").read_text(encoding="utf-8")
+    service = (ROOT / "app" / "benchmark_capture.py").read_text(encoding="utf-8")
     assert "GRANT SELECT, INSERT, DELETE ON TABLE public.customer_benchmark_captures TO atlas_api_runtime" in migration
     assert "GRANT USAGE, SELECT ON SEQUENCE public.customer_benchmark_captures_id_seq TO atlas_api_runtime" in migration
     assert "GRANT SELECT, INSERT, DELETE" in provision
