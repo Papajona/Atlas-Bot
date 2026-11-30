@@ -1584,3 +1584,44 @@ def test_large_trade_history_reconciles_after_more_than_ten_pages():
     assert calls[10][3] == {"orderId": "large-order", "fromId": "11"}
     assert enriched["_atlas_fee_history_complete"] is True
     assert enriched["fees"] == [{"cost": "0.011", "currency": "USDT"}]
+
+
+
+def test_base_asset_fee_requires_fill_specific_price_not_order_average():
+    order = {
+        "id": "missing-fill-price-order",
+        "filled": "0.1",
+        "average": "60000",
+        "price": "59000",
+    }
+    history = [{
+        "id": "missing-fill-price",
+        "order": "missing-fill-price-order",
+        "amount": "0.1",
+        "fee": {"currency": "BTC", "cost": "0.0001"},
+    }]
+    assert execution._merge_authoritative_trade_history_fee(
+        order,
+        history,
+        expected_order_id="missing-fill-price-order",
+        stored_filled_quantity="0.1",
+        symbol="BTC/USDT",
+    ) is None
+
+    # Quote-denominated fees remain exact without a fill price; only base-asset
+    # commissions require a per-fill conversion price.
+    quote_history = [{
+        "id": "quote-fee-no-price",
+        "order": "missing-fill-price-order",
+        "amount": "0.1",
+        "fee": {"currency": "USDT", "cost": "0.03"},
+    }]
+    quote_order = execution._merge_authoritative_trade_history_fee(
+        order,
+        quote_history,
+        expected_order_id="missing-fill-price-order",
+        stored_filled_quantity="0.1",
+        symbol="BTC/USDT",
+    )
+    assert quote_order is not None
+    assert quote_order["fees"] == [{"cost": "0.03", "currency": "USDT"}]

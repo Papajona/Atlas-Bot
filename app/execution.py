@@ -10,7 +10,7 @@ from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, ROUND_HALF_EVEN, localcontext
 from typing import Any
 
-from sqlalchemy import select, func, or_
+from sqlalchemy import select, func, or_, and_
 from sqlalchemy.exc import IntegrityError
 
 from .broker import Broker, BrokerConfig
@@ -3821,12 +3821,9 @@ def _merge_authoritative_trade_history_fee(
         base_currency, quote_currency = split_symbol(symbol)
         if not quote_currency:
             return None
-        raw_fill_price = (
-            fill.get("price")
-            or info.get("price")
-            or order.get("average")
-            or order.get("price")
-        )
+        raw_fill_price = fill.get("price")
+        if raw_fill_price is None:
+            raw_fill_price = info.get("price")
         try:
             fill_price = (
                 Decimal(str(raw_fill_price))

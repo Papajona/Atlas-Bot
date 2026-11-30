@@ -136,7 +136,9 @@ def test_benchmark_dataset_loader_rejects_invalid_expected_label_domains(tmp_pat
         {"asset": "equity"},
         {"direction": "SIDEWAYS"},
         {"strategy_family": "SCALPING"},
-        {"timeframes": ["2h"]},
+        {"timeframes": [""]},
+        {"timeframes": ["two hours"]},
+        {"timeframes": [1]},
         {"timeframes": ["1h", "1h"]},
         {"risk_per_trade": True},
         {"risk_per_trade": 0.5},
@@ -158,7 +160,7 @@ def test_benchmark_dataset_loader_rejects_invalid_expected_label_domains(tmp_pat
             _load_dataset(path)
 
 
-def test_benchmark_dataset_loader_accepts_supported_label_domains(tmp_path):
+def test_benchmark_dataset_loader_accepts_supported_and_custom_timeframe_labels(tmp_path):
     import json
 
     from scripts.eval_native_ai import _load_dataset
@@ -172,7 +174,7 @@ def test_benchmark_dataset_loader_accepts_supported_label_domains(tmp_path):
             "symbol": "BTC/USDT",
             "direction": "LONG",
             "strategy_family": "TREND",
-            "timeframes": ["1h", "4h"],
+            "timeframes": ["2h", "8h"],
             "risk_per_trade": 0.005,
             "stop_loss_atr": None,
             "take_profit_rr": 3,
@@ -183,3 +185,4 @@ def test_benchmark_dataset_loader_accepts_supported_label_domains(tmp_path):
     assert len(cases) == 1
     assert metadata["dataset_type"] == "user_supplied_unverified"
     assert len(fingerprint) == 64
+    assert cases[0]["expect"]["timeframes"] == ["2h", "8h"]

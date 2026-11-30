@@ -78,7 +78,11 @@ def _validate_expected_labels(case_id: str, expected: dict[str, Any]) -> None:
         if (
             not isinstance(timeframes, list)
             or not 1 <= len(timeframes) <= 5
-            or any(not isinstance(item, str) or item not in ALLOWED_TIMEFRAMES for item in timeframes)
+            or any(
+                not isinstance(item, str)
+                or re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,31}", item) is None
+                for item in timeframes
+            )
             or len(set(timeframes)) != len(timeframes)
         ):
             raise ValueError(f"Case {case_id} has invalid timeframe labels.")
