@@ -4050,7 +4050,10 @@ async def get_customer(
 
     email = str(claims.get("email") or "").strip().lower()[:320]
     jwt_email_missing = not email
-    jwt_email_unconfirmed = not bool(claims.get("email_confirmed_at"))
+    jwt_email_unconfirmed = (
+        ("email_confirmed_at" in claims and not bool(claims.get("email_confirmed_at")))
+        or claims.get("email_verified") is False
+    )
     metadata = claims.get("user_metadata") if isinstance(claims.get("user_metadata"), dict) else {}
     name = str(metadata.get("full_name") or metadata.get("name") or "").strip()[:160]
 
@@ -4063,9 +4066,9 @@ async def get_customer(
         name = name or str(profile.display_name or "").strip()[:160]
 
     # Keyless Edge provisioning leaves encrypted PII empty. Verify Auth and
-    # backfill the email when the existing profile has no encrypted email. A JWT
-    # with a missing email or confirmation claim also requires this Auth check,
-    # even when an older encrypted profile email is already present.
+    # backfill the email when the existing profile has no encrypted email.
+    # A JWT email is rejected only when the token explicitly marks it unconfirmed;
+    # an absent optional confirmation claim does not force an Auth request.
     needs_auth_identity = (
         jwt_email_missing
         or jwt_email_unconfirmed
