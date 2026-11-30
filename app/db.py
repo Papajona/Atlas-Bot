@@ -283,6 +283,9 @@ class Trade(Base):
     # Keep terminal orders in the bounded broker reconciliation queue until a
     # previously withheld fee denomination is resolved.
     fee_reconciliation_pending: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    fee_reconciliation_retryable: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True, server_default=sa.true()
+    )
     fee_reconciliation_provenance_json: Mapped[str] = mapped_column(
         Text, nullable=False, default="{}", server_default="{}"
     )
