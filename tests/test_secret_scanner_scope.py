@@ -14,6 +14,27 @@ def test_secret_scanner_covers_docs_android_resources_and_key_files():
     assert expected <= check_no_secrets.TEXT_SUFFIXES
 
 
+def test_secret_scanner_allows_github_secret_references_but_flags_literal_values(
+    tmp_path, monkeypatch
+):
+    reference = "$" + "{{ secrets." + "PAYMENTS_API_TOKEN }}"
+    password_reference = "$" + "{{ secrets." + "DATABASE_PASSWORD }}"
+    private_key_reference = "$" + "{{ secrets." + "RELEASE_PRIVATE_KEY }}"
+    hardcoded_token = "qZ7mP2xR8vN4" + "kL9sT5yW3uJ6cA0dF1hG"
+    workflow = (
+        "API_TOKEN: " + reference + "\\n"
+        + "PASSWORD: " + password_reference + "\\n"
+        + "PRIVATE_KEY: " + private_key_reference + "\\n"
+        + "BACKUP_API_TOKEN: " + hardcoded_token + "\\n"
+    )
+    (tmp_path / "workflow.yml").write_text(workflow, encoding="utf-8")
+    monkeypatch.setattr(check_no_secrets, "ROOT", tmp_path)
+
+    findings = check_no_secrets.scan()
+
+    assert findings == ["workflow.yml:4: credential-like assignment"]
+
+
 def test_secret_scanner_detects_dockerfile_and_procfile_credentials(tmp_path, monkeypatch):
     secret = "qZ7mP2xR8vN4kL9sT5yW3uJ6cA0dF1hG"
     dockerfile = tmp_path / "Dockerfile"
