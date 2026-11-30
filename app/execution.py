@@ -128,7 +128,9 @@ async def _recent_completed_trade_returns(db, customer_id: int | None, limit: in
 
     candidate_rows = (await db.execute(query)).scalars().all()
     trade_ids = list(dict.fromkeys(
-        int(row.trade_id) for row in candidate_rows if row.trade_id is not None
+        int(trade_id)
+        for row in candidate_rows
+        if (trade_id := getattr(row, "trade_id", None)) is not None
     ))
     if not trade_ids:
         return []
