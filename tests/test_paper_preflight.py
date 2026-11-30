@@ -106,7 +106,13 @@ def test_ledger_enabled_needs_an_explicit_database_target_even_in_shared_mode():
     assert _status(_run(_settings(customer_paper_ledger_enabled=True)), "customer_paper_ledger") == [pf.FAIL]
     assert _status(_run(_settings(customer_paper_ledger_enabled=True, customer_paper_shared_database_enabled=True)), "customer_paper_ledger") == [pf.FAIL]
     separate = _run(_settings(customer_paper_ledger_enabled=True, customer_paper_database_url="postgresql+asyncpg://u:p@h/d"))
-    assert _status(separate, "customer_paper_ledger") == [pf.PASS]
+    assert _status(separate, "customer_paper_ledger") == [pf.FAIL]
+    separate_with_flag = _run(_settings(
+        customer_paper_ledger_enabled=True,
+        customer_paper_database_url="postgresql+asyncpg://u:p@h/d",
+        customer_paper_shared_database_enabled=True,
+    ))
+    assert _status(separate_with_flag, "customer_paper_ledger") == [pf.PASS]
     shared = _run(_settings(customer_paper_ledger_enabled=True, customer_paper_database_url="postgresql+asyncpg://u:p@h/d", customer_paper_shared_database_enabled=True))
     assert _status(shared, "customer_paper_ledger") == [pf.PASS]
 
@@ -179,10 +185,13 @@ def test_database_migration_and_fencing_checks_normalize_plain_postgresql_url():
 
 def test_customer_paper_shared_database_requires_explicit_flag_and_totp():
     primary = "postgresql+asyncpg://u:p@primary.example:5432/postgres"
+    # Omitting PostgreSQL's default 5432 port must not let a primary target pass
+    # when the runtime shared-database gate is disabled.
+    implicit_port_target = "postgresql+asyncpg://u:p@primary.example/postgres"
     same_target_without_flag = _run(
         _settings(
             customer_paper_ledger_enabled=True,
-            customer_paper_database_url=primary,
+            customer_paper_database_url=implicit_port_target,
             customer_paper_shared_database_enabled=False,
         )
     )
