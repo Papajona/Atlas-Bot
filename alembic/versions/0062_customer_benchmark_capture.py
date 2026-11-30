@@ -54,6 +54,11 @@ def upgrade() -> None:
     if bind.dialect.name != "postgresql":
         return
 
+    # This table intentionally has no end-user RLS policies. Its only supported
+    # database writer is the trusted atlas_api_runtime service role, provisioned
+    # with BYPASSRLS and narrow table/sequence grants below. Customer-facing reads
+    # and deletes are owner-scoped in the API; the retention worker must purge
+    # expired rows across customers. Without the service role, RLS fails closed.
     op.execute(sa.text(
         "ALTER TABLE public.customer_benchmark_captures ENABLE ROW LEVEL SECURITY"
     ))
