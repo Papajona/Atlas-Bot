@@ -125,6 +125,11 @@ def _is_assignment_context(line: str, position: int) -> bool:
         return True
     if re.fullmatch(r"\s*(?:-\s*)?(?:export\s+)?", prefix, re.IGNORECASE):
         return True
+    # A line may contain multiple comma/semicolon-separated assignments.
+    # Permit the next key only after a structural delimiter, never just after
+    # arbitrary prose or another identifier.
+    if prefix.rstrip().endswith((",", ";")):
+        return True
     return _inside_quoted_literal(line, position)
 
 
