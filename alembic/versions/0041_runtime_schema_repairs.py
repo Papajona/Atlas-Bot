@@ -164,10 +164,11 @@ def _return_ledger_trigger_owner_to_migration_role(bind) -> None:
                     'cannot hand back ledger wrapper: expected exactly one Supabase control-plane membership';
             END IF;
 
-            -- The grantor is current_user (postgres), distinct from the
-            -- supabase_admin grantor of the preserved control-plane row.
+            -- The temporary grant gives postgres the owner's inherited privileges for
+            -- ALTER FUNCTION. The grantor is current_user (postgres), distinct
+            -- from supabase_admin on the preserved control-plane membership.
             EXECUTE format(
-                'GRANT %I TO %I WITH INHERIT FALSE, SET TRUE',
+                'GRANT %I TO %I WITH INHERIT TRUE, SET TRUE',
                 role_name,
                 migration_role
             );
