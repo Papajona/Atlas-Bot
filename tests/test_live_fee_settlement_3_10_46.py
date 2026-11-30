@@ -97,7 +97,7 @@ def test_missing_fee_data_is_estimated_but_withheld_until_authoritative_true_up(
 
             exact, final_total, final_quality, final_note = execution._prepare_live_fee(
                 t,
-                {"fee": {"currency": "USDT", "cost": "3.30"}},
+                {"fee": {"currency": "USDT", "cost": "3.30"}, "_atlas_fee_history_complete": True},
                 0.1,
                 60000,
             )
@@ -228,7 +228,7 @@ def test_unknown_fee_currency_is_withheld_then_authoritative_snapshot_settles_ex
             assert incident.severity == "HIGH"
 
             corrected, final_total, final_quality, final_note = execution._prepare_live_fee(
-                trade, {"fee": {"currency": "USDT", "cost": "0.25"}}, 0.1, 60000
+                trade, {"fee": {"currency": "USDT", "cost": "0.25"}, "_atlas_fee_history_complete": True}, 0.1, 60000
             )
             assert corrected == Decimal("0.25")
             assert final_total == Decimal("0.25")
@@ -1030,7 +1030,7 @@ def test_recovered_entry_fee_settles_before_first_close_outcome_exists():
 
             delta, cumulative, quality, note = execution._prepare_live_fee(
                 entry,
-                {"fee": {"currency": "USDT", "cost": "0.10"}},
+                {"fee": {"currency": "USDT", "cost": "0.10"}, "_atlas_fee_history_complete": True},
                 1.0,
                 100.0,
             )
@@ -1139,7 +1139,7 @@ def test_pending_add_on_filled_after_close_order_creation_keeps_closed_return_un
 
             close_delta, cumulative, quality, note = execution._prepare_live_fee(
                 closing,
-                {"fee": {"currency": "USDT", "cost": "0.02"}},
+                {"fee": {"currency": "USDT", "cost": "0.02"}, "_atlas_fee_history_complete": True},
                 1.5,
                 110.0,
             )
@@ -1212,7 +1212,7 @@ def test_recovered_add_on_fee_uses_lifecycle_anchor_when_order_id_precedes_entry
 
             delta, cumulative, quality, note = execution._prepare_live_fee(
                 add_on,
-                {"fee": {"currency": "USDT", "cost": "0.05"}},
+                {"fee": {"currency": "USDT", "cost": "0.05"}, "_atlas_fee_history_complete": True},
                 0.5,
                 100.0,
             )
@@ -1312,7 +1312,7 @@ def test_pending_order_anchored_to_new_lifecycle_does_not_invalidate_old_closed_
 
             delta, cumulative, quality, note = execution._prepare_live_fee(
                 old_close,
-                {"fee": {"currency": "USDT", "cost": "0.02"}},
+                {"fee": {"currency": "USDT", "cost": "0.02"}, "_atlas_fee_history_complete": True},
                 1.0,
                 110.0,
             )
@@ -1334,3 +1334,110 @@ def test_pending_order_anchored_to_new_lifecycle_does_not_invalidate_old_closed_
             assert old_outcome.net_return_bps == pytest.approx(9.88 / 110.0 * 10_000)
 
     asyncio.run(with_database(check))
+
+
+
+def test_subset_verified_fee_snapshot_does_not_clear_prior_fee_quarantine():
+    trade = _trade(fee=Decimal("0"), fee_reconciliation_pending=False)
+
+    first_delta, first_total, first_quality, _first_note = execution._prepare_live_fee(
+        trade, {"id": "order-subset", "fee": {"cost": "0.25"}}, 0.1, 60000
+    )
+    assert first_delta == Decimal("0")
+    assert first_total == Decimal("0")
+    assert first_quality == UNVERIFIED
+    assert trade.fee_reconciliation_pending is True
+
+    later_delta, later_total, later_quality, later_note = execution._prepare_live_fee(
+        trade,
+        {"id": "order-subset", "fee": {"currency": "USDT", "cost": "0.10"}},
+        0.1,
+        60000,
+    )
+    assert later_delta == Decimal("0")
+    assert later_total == Decimal("0")
+    assert later_quality == UNVERIFIED
+    assert "complete broker trade history" in later_note
+    assert trade.fee_reconciliation_pending is True
+
+    provenance = __import__("json").loads(trade.fee_reconciliation_provenance_json)
+    assert provenance["status"] == "PENDING"
+    assert len(provenance["unresolved_observations"]) == 2
+    assert provenance["unresolved_observations"][0]["fee_entries"] == [
+        {"currency": "", "cost": "0.25"}
+    ]
+    assert provenance["unresolved_observations"][1]["fee_entries"] == [
+        {"currency": "USDT", "cost": "0.10"}
+    ]
+
+    complete_delta, complete_total, complete_quality, _complete_note = execution._prepare_live_fee(
+        trade,
+        {
+            "id": "order-subset",
+            "_atlas_fee_history_complete": True,
+            "fees": [{"currency": "USDT", "cost": "0.25"}],
+        },
+        0.1,
+        60000,
+    )
+    assert complete_delta == Decimal("0.25")
+    assert complete_total == Decimal("0.25")
+    assert complete_quality == "exact"
+    assert trade.fee_reconciliation_pending is False
+    resolved = __import__("json").loads(trade.fee_reconciliation_provenance_json)
+    assert resolved["status"] == "RESOLVED"
+    assert resolved["resolution"]["source"] == "complete_broker_trade_history"
+
+
+def test_authoritative_trade_history_fee_requires_exact_order_and_all_filled_quantity():
+    order = {"id": "order-history-1", "filled": "0.3"}
+    history = [
+        {
+            "id": "fill-1",
+            "order": "order-history-1",
+            "amount": "0.1",
+            "fee": {"currency": "USDT", "cost": "0.02"},
+        },
+        {
+            "id": "fill-2",
+            "info": {"orderId": "order-history-1", "qty": "0.2"},
+            "fee": {"currency": "USDT", "cost": "0.04"},
+        },
+    ]
+    enriched = execution._merge_authoritative_trade_history_fee(
+        order, history, expected_order_id="order-history-1",
+        stored_filled_quantity="0.3",
+    )
+    assert enriched is not None
+    assert enriched["_atlas_fee_history_complete"] is True
+    assert enriched["fees"] == [{"cost": "0.06", "currency": "USDT"}]
+    assert "fee" not in enriched
+
+    incomplete = execution._merge_authoritative_trade_history_fee(
+        order, history[:1], expected_order_id="order-history-1",
+        stored_filled_quantity="0.3",
+    )
+    wrong_order = execution._merge_authoritative_trade_history_fee(
+        order, [{**history[0], "order": "another-order"}],
+        expected_order_id="order-history-1",
+        stored_filled_quantity="0.3",
+    )
+    assert incomplete is None
+    assert wrong_order is None
+
+
+def test_terminal_fee_pending_orders_use_complete_history_in_both_reconcilers():
+    source = (Path(__file__).resolve().parents[1] / "app" / "execution.py").read_text(
+        encoding="utf-8"
+    )
+    customer = source[
+        source.index("async def reconcile_customer_live_orders"):
+        source.index("async def reconcile(", source.index("async def reconcile_customer_live_orders"))
+    ]
+    platform = source[
+        source.index("async def reconcile("):
+        source.index("def _position_amount_from_exchange_row", source.index("async def reconcile("))
+    ]
+    for reconciler in (customer, platform):
+        assert "Trade.fee_reconciliation_pending.is_(True)" in reconciler
+        assert "_order_with_verified_trade_history_fee(" in reconciler
