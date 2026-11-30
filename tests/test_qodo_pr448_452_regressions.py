@@ -30,7 +30,7 @@ def test_customer_profile_backfill_encrypts_auth_pii_and_checks_legacy_identity(
     assert "PENDING_IDENTITY_REVIEW" in block
     assert "jwt_email_missing = not email" in block
     normalized_block = " ".join(block.split())
-    assert 'needs_auth_identity = ( jwt_email_missing or profile is None or not str(profile.email or "").strip() )' in normalized_block
+    assert 'needs_auth_identity = ( jwt_email_missing or jwt_email_unconfirmed or profile is None or not str(profile.email or "").strip() )' in normalized_block
     assert "await _has_unmapped_legacy_customer_profile(db, uid)" in block
     assert "casefold()" in block
 
@@ -540,7 +540,7 @@ def test_paper_customer_access_fails_closed_while_legacy_auth_references_remain(
         source.index("async def _paper_state_guard")
     ]
     assert 'op("!~*")' in gate
-    assert 'op("GLOB")' in gate
+    assert 'op("NOT GLOB")' in gate
     assert ".limit(1)" in gate
     assert '"has_stored_email"' in gate
     assert 'status = str(row.status or "").upper()' in gate
@@ -1059,7 +1059,7 @@ def test_stale_identity_quarantine_denies_protected_customer_access_after_confli
             return None
 
     async def verified_claims(_authorization, *, require_aal2=True):
-        return {"sub": "pending-customer", "email": "customer@example.test", "user_metadata": {}}
+        return {"sub": "pending-customer", "email": "customer@example.test", "email_confirmed_at": "2026-11-25T00:00:00Z", "user_metadata": {}}
 
     async def no_remaining_conflict(_db, _uid, _email):
         return False
@@ -1102,7 +1102,7 @@ def test_identity_summary_can_show_pending_status_without_reactivating_account(m
             return None
 
     async def verified_claims(_authorization, *, require_aal2=True):
-        return {"sub": "pending-summary-customer", "email": "customer@example.test", "user_metadata": {}}
+        return {"sub": "pending-summary-customer", "email": "customer@example.test", "email_confirmed_at": "2026-11-25T00:00:00Z", "user_metadata": {}}
 
     async def no_remaining_conflict(_db, _uid, _email):
         return False
@@ -1229,6 +1229,7 @@ def test_existing_active_identified_customer_is_not_blocked_by_unrelated_legacy_
         return {
             "sub": "existing-active-customer",
             "email": "customer@example.test",
+            "email_confirmed_at": "2026-11-25T00:00:00Z",
             "user_metadata": {},
         }
 
