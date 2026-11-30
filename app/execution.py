@@ -133,21 +133,34 @@ async def _recent_completed_trade_returns(db, customer_id: int | None, limit: in
     if not trade_ids:
         return []
 
-    # Fetch all bounded candidate lifecycles together. Historical deployments
-    # wrote one CLOSED row per fill; reading only the final row understated
-    # multi-fill losses and could incorrectly pass consecutive-loss gates.
-    fills_query = (
-        select(StrategyOutcome)
+    # Fetch each selected lifecycle in one bounded ranked query. The 251st
+    # eligible fill is an overflow sentinel; no trade with a truncated history
+    # may contribute a misleading partial return to the execution gates.
+    ranked_fills = (
+        select(
+            StrategyOutcome.id.label("outcome_id"),
+            StrategyOutcome.trade_id.label("trade_id"),
+            func.row_number().over(
+                partition_by=StrategyOutcome.trade_id,
+                order_by=(StrategyOutcome.sequence.desc(), StrategyOutcome.id.desc()),
+            ).label("fill_rank"),
+        )
         .where(
             StrategyOutcome.trade_id.in_(trade_ids),
             StrategyOutcome.lifecycle_status.in_(("CLOSED", "PARTIAL_CLOSED")),
         )
-        .order_by(StrategyOutcome.trade_id, StrategyOutcome.sequence, StrategyOutcome.id)
     )
     if customer_id is None:
-        fills_query = fills_query.where(StrategyOutcome.customer_id.is_(None))
+        ranked_fills = ranked_fills.where(StrategyOutcome.customer_id.is_(None))
     else:
-        fills_query = fills_query.where(StrategyOutcome.customer_id == customer_id)
+        ranked_fills = ranked_fills.where(StrategyOutcome.customer_id == customer_id)
+    ranked_fills = ranked_fills.subquery("ranked_execution_risk_fills")
+    fills_query = (
+        select(StrategyOutcome)
+        .join(ranked_fills, ranked_fills.c.outcome_id == StrategyOutcome.id)
+        .where(ranked_fills.c.fill_rank <= 251)
+        .order_by(StrategyOutcome.trade_id, StrategyOutcome.sequence, StrategyOutcome.id)
+    )
     fill_rows = (await db.execute(fills_query)).scalars().all()
 
     grouped: dict[int, list[Any]] = {}
@@ -158,7 +171,7 @@ async def _recent_completed_trade_returns(db, customer_id: int | None, limit: in
     returns: list[float] = []
     for trade_id in trade_ids:
         rows = grouped.get(trade_id, [])
-        if not rows:
+        if len(rows) > 250 or not rows:
             continue
         aggregate_rows = []
         for row in rows:
