@@ -1074,7 +1074,8 @@ def scan() -> list[str]:
                     procfile=procfile_context,
                 ):
                     continue
-                value = match.group("value").lower()
+                raw_value = match.group("value")
+                value = raw_value.lower()
                 remainder = line[match.end():].lstrip()
                 source_code = path.suffix.lower() in SOURCE_CODE_SUFFIXES
                 quoted_literal = source_code and _inside_quoted_literal(
@@ -1089,7 +1090,7 @@ def scan() -> list[str]:
                 # Helper calls can also appear in embedded workflow scripts or
                 # source snippets inside test strings. A long literal followed
                 # by a note such as (rotation-note) is not a valid call suffix.
-                if source_code and _is_helper_call(value, remainder):
+                if source_code and _is_helper_call(raw_value, remainder):
                     continue
                 # Fixture exemptions are exact values, never substring markers.
                 if value in PLACEHOLDERS:
