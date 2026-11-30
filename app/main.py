@@ -4052,7 +4052,6 @@ async def get_customer(
     )).scalar_one_or_none()
 
     email = str(claims.get("email") or "").strip().lower()[:320]
-    jwt_email_missing = not email
     # Supabase access tokens normally omit email_confirmed_at. Only an explicit
     # falsy claim is a signal to recheck Auth; absence must not add an Auth call
     # to every customer request.
@@ -4074,8 +4073,7 @@ async def get_customer(
     # Auth email. A signed JWT that explicitly reports an unconfirmed email is
     # rechecked against the current Auth record, even for an existing profile.
     needs_auth_identity = (
-        jwt_email_missing
-        or jwt_email_unconfirmed
+        jwt_email_unconfirmed
         or profile is None
         or not str(profile.email or "").strip()
     )
