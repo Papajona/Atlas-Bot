@@ -342,6 +342,21 @@ def test_customer_paper_database_pair_rejects_same_database_even_with_separate_r
         validate_database_url_pair(primary, paper)
 
 
+def test_customer_paper_database_pair_treats_omitted_default_port_as_same_database():
+    primary = "postgresql+asyncpg://atlas_primary:primary_password@db.example:5432/postgres"
+    paper = "postgresql+asyncpg://atlas_paper:paper_password@db.example/postgres"
+
+    # PostgreSQL's implicit port is 5432. Omitting it must not make the same
+    # host/database appear isolated from the primary runtime database.
+    with pytest.raises(ValueError, match="separate PostgreSQL database"):
+        validate_database_url_pair(primary, paper)
+
+    pair = validate_database_url_pair(primary, paper, allow_same_database=True)
+    assert pair["same_database"] is True
+    assert pair["same_server"] is True
+    assert pair["isolation_mode"] == "shared_database_schema"
+
+
 def test_customer_paper_shared_database_mode_requires_explicit_opt_in_and_distinct_credentials():
     primary = "postgresql+asyncpg://atlas_primary:primary_password@db.example:5432/postgres"
     paper = "postgresql+asyncpg://atlas_paper:paper_password@db.example:5432/postgres"
