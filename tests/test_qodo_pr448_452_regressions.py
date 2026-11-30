@@ -23,7 +23,7 @@ def test_customer_profile_backfill_encrypts_auth_pii_and_checks_legacy_identity(
     assert "profile.email = email" in block
     assert "profile.display_name = name" in block
     assert "PENDING_IDENTITY_REVIEW" in block
-    assert "jwt_email_unconfirmed = not bool(claims.get(\"email_confirmed_at\"))" in block
+    assert "jwt_email_unconfirmed = (" in block
     assert "or jwt_email_unconfirmed" in block
     assert "await _has_unmapped_legacy_customer_profile(db, uid)" in block
     assert "casefold()" in block
@@ -331,7 +331,7 @@ def test_customer_identity_backfill_avoids_name_only_auth_and_persists_review_qu
         source.index("async def get_customer(")
     ]
     assert "not str(profile.display_name or" not in customer
-    assert "jwt_email_unconfirmed = not bool(claims.get(\"email_confirmed_at\"))" in customer
+    assert "jwt_email_unconfirmed = (" in customer
     assert "or jwt_email_unconfirmed" in customer
     assert "await _quarantine_customer_identity_review(profile.id)" in customer
     assert "await db.commit()" not in customer
@@ -1254,3 +1254,61 @@ def test_customer_auth_email_is_verified_when_jwt_omits_email_even_if_profile_ha
     assert returned is profile
     assert auth_calls == ["verified-token"]
     assert compared_emails == ["confirmed@example.test"]
+
+
+
+def test_customer_auth_does_not_call_supabase_when_existing_profile_and_jwt_email_are_present(monkeypatch):
+    profile = SimpleNamespace(
+        id=902,
+        auth_user_id="existing-confirmed-customer",
+        email="stored@example.test",
+        display_name="Existing Customer",
+        status="ACTIVE",
+    )
+
+    class Result:
+        def scalar_one_or_none(self):
+            return profile
+
+    class Database:
+        async def execute(self, _statement):
+            return Result()
+
+        async def flush(self):
+            return None
+
+    auth_calls = []
+
+    async def verified_claims(_authorization, *, require_aal2=True):
+        return {
+            "sub": "existing-confirmed-customer",
+            "email": "stored@example.test",
+            "user_metadata": {},
+        }
+
+    async def unexpected_auth_lookup(_token):
+        auth_calls.append(_token)
+        raise AssertionError("complete customer identity must not call Supabase Auth")
+
+    async def no_legacy_conflict(_db, _uid, _email):
+        return False
+
+    async def ensure_subscription(_db, _profile):
+        return None
+
+    monkeypatch.setattr(main, "customer_claims", verified_claims)
+    monkeypatch.setattr(main, "_supabase_user", unexpected_auth_lookup)
+    monkeypatch.setattr(main, "_legacy_customer_email_conflict", no_legacy_conflict)
+    monkeypatch.setattr(main, "_ensure_customer_subscription", ensure_subscription)
+
+    returned, claims = asyncio.run(
+        main.get_customer(
+            "Bearer verified-token",
+            Database(),
+            require_aal2=False,
+        )
+    )
+
+    assert returned is profile
+    assert claims["sub"] == "existing-confirmed-customer"
+    assert auth_calls == []
