@@ -23,8 +23,11 @@ def test_customer_profile_backfill_encrypts_auth_pii_and_checks_legacy_identity(
     assert "profile.email = email" in block
     assert "profile.display_name = name" in block
     assert "PENDING_IDENTITY_REVIEW" in block
-    assert "jwt_email_unconfirmed = (" in block
-    assert "or jwt_email_unconfirmed" in block
+    assert "jwt_email_confirmed = (" in block
+    assert "jwt_email_unconfirmed = not jwt_email_confirmed" in block
+    assert 'claims.get("email_verified") is True' in block
+    assert "needs_auth_identity = (" in block
+    assert "or profile is None" in block
     assert "await _has_unmapped_legacy_customer_profile(db, uid)" in block
     assert "casefold()" in block
 
