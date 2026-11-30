@@ -966,3 +966,37 @@ def test_research_trigger_functions_are_acl_isolated_from_runtime_and_api_roles(
     assert "atlas_api_runtime" in integrity and "atlas_audit_reader" in integrity
     assert "GRANT EXECUTE ON FUNCTION public.atlas_validate_ledger_journal(integer) TO atlas_api_runtime" not in integrity
     assert "GRANT EXECUTE ON FUNCTION public.atlas_validate_ledger_journal(integer) TO atlas_audit_reader" not in integrity
+
+def test_ledger_trigger_owner_accepts_only_the_supabase_control_plane_membership():
+    integrity = (
+        ROOT / "alembic" / "versions" / "0059_research_integrity_controls.py"
+    ).read_text(encoding="utf-8")
+    legacy = (
+        ROOT / "alembic" / "versions" / "0041_runtime_schema_repairs.py"
+    ).read_text(encoding="utf-8")
+    workflow = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+
+    # The trigger owner may have exactly one Supabase-managed membership:
+    # postgres is the member, supabase_admin is the grantor, ADMIN is enabled,
+    # and both INHERIT and SET are disabled. Every other edge is rejected.
+    assert integrity.count("expected_membership_count integer;") == 1
+    assert integrity.count("member_role.rolname = 'postgres'") == 2
+    assert integrity.count("grantor_role.rolname = 'supabase_admin'") == 2
+    assert integrity.count("m.admin_option") == 2
+    assert integrity.count("to_jsonb(m) ? 'inherit_option'") == 2
+    assert integrity.count("to_jsonb(m) ? 'set_option'") == 2
+    assert integrity.count("membership_count <> expected_membership_count") == 2
+
+    # Downgrade must temporarily inherit only the existing owner privilege,
+    # hand the function back to the non-superuser postgres role, then revoke
+    # precisely the temporary grant without touching the Supabase grant.
+    assert "WITH INHERIT TRUE, SET FALSE" in legacy
+    assert "ALTER FUNCTION public.atlas_ledger_journal_deferred_check() OWNER TO %I" in legacy
+    assert legacy.count("REVOKE %I FROM %I GRANTED BY %I") == 2
+
+    # CI covers the no-owner/no-ACL restore hardening and a non-superuser
+    # downgrade through 0040 followed by replay through 0041.
+    assert "restore_internal_function_acl" in workflow
+    assert "atlas_migration_probe" in workflow
+    assert "python -m alembic downgrade 0039_otp_and_customer_ownership_hardening" in workflow
+    assert "python -m alembic upgrade 0041_runtime_schema_repairs" in workflow
