@@ -943,6 +943,18 @@ jobs:
           PGPASSWORD=test_password psql -X -v ON_ERROR_STOP=1 -h 127.0.0.1 -U supabase_admin -d postgres <<'SQL'
           GRANT atlas_ledger_trigger_owner TO postgres
               WITH ADMIN OPTION, INHERIT FALSE, SET FALSE;
+          SELECT member_role.rolname AS member_role,
+                 granted_role.rolname AS granted_role,
+                 grantor_role.rolname AS grantor_role,
+                 m.admin_option,
+                 to_jsonb(m)->>'inherit_option' AS inherit_option,
+                 to_jsonb(m)->>'set_option' AS set_option
+          FROM pg_auth_members m
+          JOIN pg_roles member_role ON member_role.oid = m.member
+          JOIN pg_roles granted_role ON granted_role.oid = m.roleid
+          JOIN pg_roles grantor_role ON grantor_role.oid = m.grantor
+          WHERE m.roleid = (SELECT oid FROM pg_roles WHERE rolname = 'atlas_ledger_trigger_owner')
+             OR m.member = (SELECT oid FROM pg_roles WHERE rolname = 'atlas_ledger_trigger_owner');
           DO $verify_supabase_trigger_owner_membership$
           DECLARE
               role_oid oid;
