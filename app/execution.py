@@ -33,7 +33,7 @@ from .incidents import open_incident
 from .research_validation import edge_decay_check
 from .ids import make_signal_id, client_order_id
 from .audit_chain import record_audit
-from .live_fees import extract_order_fee_quote_decimal, fee_quality_is_verified, UNVERIFIED
+from .live_fees import extract_order_fee_quote_decimal, fee_quality_is_verified, split_symbol, UNVERIFIED
 from .customer_funds import record_ledger_incident
 from .distributed import acquire_lock, release_lock
 
@@ -3967,10 +3967,14 @@ def _merge_authoritative_trade_history_fee(
     *,
     expected_order_id: str,
     stored_filled_quantity: Any = None,
+    symbol: str = "",
 ) -> dict[str, Any] | None:
-    """Build a fee snapshot only from complete, order-matched exchange fills."""
+    """Build a quote-valued fee snapshot only from complete, order-matched exchange fills."""
     order_id = str(order.get("id") or expected_order_id or "").strip()
     if not order_id or not isinstance(history, list):
+        return None
+    base, quote = split_symbol(str(symbol or order.get("symbol") or ""))
+    if not base or not quote:
         return None
     observed_quantities: list[Decimal] = []
     for raw_quantity in (order.get("filled"), stored_filled_quantity):
@@ -4058,11 +4062,30 @@ def _merge_authoritative_trade_history_fee(
             # Rebates are not customer charges; do not net them against commissions.
             if cost > 0:
                 fill_fee += cost
-        if fee_currency and fee_currency != fill_currency:
+        if fill_currency == quote:
+            fill_quote_fee = fill_fee
+        elif fill_currency == base:
+            # Value base-denominated commissions at this fill's execution price;
+            # the order average can materially misstate fees across varying fills.
+            raw_fill_price = fill.get("price")
+            if raw_fill_price is None:
+                raw_fill_price = info.get("price")
+            try:
+                fill_price = Decimal(str(raw_fill_price))
+            except (TypeError, ValueError, ArithmeticError):
+                return None
+            if not fill_price.is_finite() or fill_price <= 0:
+                return None
+            fill_quote_fee = fill_fee * fill_price
+        else:
+            # Third-asset commissions cannot be safely valued without a separately
+            # verified conversion quote; keep the fee pending rather than guess.
             return None
-        fee_currency = fill_currency
+        if fee_currency and fee_currency != quote:
+            return None
+        fee_currency = quote
         matched_quantity += amount
-        total_fee += fill_fee
+        total_fee += fill_quote_fee
         matched_fills += 1
 
     if matched_fills == 0 or not fee_currency:
@@ -4185,6 +4208,7 @@ async def _order_with_verified_trade_history_fee(
             collected,
             expected_order_id=order_id,
             stored_filled_quantity=stored_filled_quantity,
+            symbol=symbol,
         )
         if enriched is not None:
             return enriched
