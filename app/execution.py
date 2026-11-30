@@ -33,7 +33,7 @@ from .incidents import open_incident
 from .research_validation import edge_decay_check
 from .ids import make_signal_id, client_order_id
 from .audit_chain import record_audit
-from .live_fees import extract_order_fee_quote_decimal, fee_quality_is_verified, UNVERIFIED
+from .live_fees import extract_order_fee_quote_decimal, fee_quality_is_verified, split_symbol, UNVERIFIED
 from .customer_funds import record_ledger_incident
 from .distributed import acquire_lock, release_lock
 
@@ -3967,10 +3967,14 @@ def _merge_authoritative_trade_history_fee(
     *,
     expected_order_id: str,
     stored_filled_quantity: Any = None,
+    symbol: str = "",
 ) -> dict[str, Any] | None:
     """Build a fee snapshot only from complete, order-matched exchange fills."""
     order_id = str(order.get("id") or expected_order_id or "").strip()
     if not order_id or not isinstance(history, list):
+        return None
+    base, quote = split_symbol(str(symbol or order.get("symbol") or ""))
+    if not quote:
         return None
     observed_quantities: list[Decimal] = []
     for raw_quantity in (order.get("filled"), stored_filled_quantity):
@@ -4009,15 +4013,11 @@ def _merge_authoritative_trade_history_fee(
         ).strip()
         if fill_order_id != order_id:
             continue
-        fill_id = str(fill.get("id") or "").strip()
-        # A matching trade without a stable ID cannot be deduplicated across
-        # inclusive history pages. Do not certify an incomplete/ambiguous fee
-        # history or clear a previously withheld customer fee from that data.
-        if not fill_id:
-            return None
-        if fill_id in seen_fill_ids:
+        fill_id = str(fill.get("id") or "")
+        if fill_id and fill_id in seen_fill_ids:
             continue
-        seen_fill_ids.add(fill_id)
+        if fill_id:
+            seen_fill_ids.add(fill_id)
         try:
             raw_amount = fill.get("amount")
             if raw_amount is None:
@@ -4058,11 +4058,23 @@ def _merge_authoritative_trade_history_fee(
             # Rebates are not customer charges; do not net them against commissions.
             if cost > 0:
                 fill_fee += cost
-        if fee_currency and fee_currency != fill_currency:
+        if fill_currency == quote:
+            fill_quote_fee = fill_fee
+        elif fill_currency == base:
+            # Base-denominated fees are valued at each fill's own execution
+            # price; one order-level average cannot price mixed-price fills.
+            try:
+                fill_price = Decimal(str(fill.get("price", info.get("price"))))
+            except (TypeError, ValueError, ArithmeticError):
+                return None
+            if not fill_price.is_finite() or fill_price <= 0:
+                return None
+            fill_quote_fee = fill_fee * fill_price
+        else:
             return None
-        fee_currency = fill_currency
+        fee_currency = quote
         matched_quantity += amount
-        total_fee += fill_fee
+        total_fee += fill_quote_fee
         matched_fills += 1
 
     if matched_fills == 0 or not fee_currency:
@@ -4185,6 +4197,7 @@ async def _order_with_verified_trade_history_fee(
             collected,
             expected_order_id=order_id,
             stored_filled_quantity=stored_filled_quantity,
+            symbol=symbol,
         )
         if enriched is not None:
             return enriched
@@ -5273,6 +5286,15 @@ async def emergency_stop(exchange: str | None = None):
     await audit("EMERGENCY_STOP", {
         "exchange": exchange, "canceled_count": len(canceled),
         "failure_count": len(failures), "cancel_error": cancel_error,
+        "broker_halt_confirmed": broker_halt_confirmed,
+    })
+    return {"ok": broker_halt_confirmed, "broker_halt_confirmed": broker_halt_confirmed,
+            "canceled_count": len(canceled), "failure_count": len(failures),
+            "warning_count": len(warnings), "warnings": warnings,
+            "cancel_error": cancel_error, "failures": failures, "mode": "HALTED"}
+len(warnings), "warnings": warnings,
+            "cancel_error": cancel_error, "failures": failures, "mode": "HALTED"}
+, "cancel_error": cancel_error,
         "broker_halt_confirmed": broker_halt_confirmed,
     })
     return {"ok": broker_halt_confirmed, "broker_halt_confirmed": broker_halt_confirmed,

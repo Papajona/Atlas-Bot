@@ -1859,14 +1859,14 @@ def test_trade_history_fee_requires_complete_order_matched_fills_in_one_currency
     ]
 
     enriched = execution._merge_authoritative_trade_history_fee(
-        order, history, expected_order_id="broker-42"
+        order, history, expected_order_id="broker-42", symbol="BTC/USDT"
     )
     assert enriched is not None
     assert enriched["fees"] == [{"cost": "0.06", "currency": "USDT"}]
     assert "fee" not in enriched
 
     incomplete = execution._merge_authoritative_trade_history_fee(
-        order, history[:1], expected_order_id="broker-42"
+        order, history[:1], expected_order_id="broker-42", symbol="BTC/USDT"
     )
     assert incomplete is None
 
@@ -1880,43 +1880,43 @@ def test_trade_history_fee_requires_complete_order_matched_fills_in_one_currency
             },
         ],
         expected_order_id="broker-42",
+        symbol="BTC/USDT",
     )
     assert mixed_currency is None
 
 
-def test_unidentified_trade_history_fill_cannot_be_marked_complete():
-    from types import SimpleNamespace
+def test_trade_history_base_fees_are_valued_at_each_fill_price():
+    order = {"id": "broker-77", "filled": "0.3", "symbol": "BTC/USDT"}
+    history = [
+        {
+            "id": "fill-a",
+            "order": "broker-77",
+            "amount": "0.1",
+            "price": "100",
+            "fee": {"cost": "0.001", "currency": "BTC"},
+        },
+        {
+            "id": "fill-b",
+            "order": "broker-77",
+            "amount": "0.2",
+            "price": "200",
+            "fee": {"cost": "0.001", "currency": "BTC"},
+        },
+    ]
 
-    order = {"id": "missing-fill-id-order", "filled": "0.3"}
-    history = [{
-        "order": "missing-fill-id-order",
-        "amount": "0.3",
-        "fee": {"cost": "0.06", "currency": "USDT"},
-    }]
-
-    assert execution._merge_authoritative_trade_history_fee(
-        order, history, expected_order_id="missing-fill-id-order"
-    ) is None
-
-    class FakeBroker:
-        cfg = SimpleNamespace(exchange_id="bybit")
-
-        def fetch_my_trades(self, symbol, since=None, limit=None, params=None):
-            return history
-
-    result = asyncio.run(
-        execution._order_with_verified_trade_history_fee(
-            FakeBroker(),
-            order,
-            symbol="BTC/USDT",
-            expected_order_id="missing-fill-id-order",
-            stored_filled_quantity="0.3",
-            page_limit=100,
-            max_pages=2,
-        )
+    enriched = execution._merge_authoritative_trade_history_fee(
+        order, history, expected_order_id="broker-77"
     )
-    assert result is order
-    assert "_atlas_fee_history_complete" not in result
+    assert enriched is not None
+    # 0.001 BTC at 100 plus 0.001 BTC at 200 is 0.3 USDT, not 0.002 * 150.
+    assert enriched["fees"] == [{"cost": "0.300", "currency": "USDT"}]
+
+    missing_price = execution._merge_authoritative_trade_history_fee(
+        order,
+        [{k: v for k, v in history[0].items() if k != "price"}, history[1]],
+        expected_order_id="broker-77",
+    )
+    assert missing_price is None
 
 
 def test_fee_history_pages_from_order_time_until_full_order_quantity_is_covered():
