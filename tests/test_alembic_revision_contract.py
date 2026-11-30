@@ -93,3 +93,14 @@ def test_0065_fee_provenance_migration_is_forward_only_and_preserves_existing_ro
     assert "server_default=sa.text" in migration
     assert "def downgrade() -> None:" in migration
     assert "pass" in migration
+
+
+
+def test_live_fee_migration_adds_bounded_retryability_to_existing_trade_rows():
+    migration = (
+        ROOT / "alembic" / "versions" / "0065_live_fee_reconciliation_provenance.py"
+    ).read_text(encoding="utf-8")
+    assert "fee_reconciliation_provenance_json" in migration
+    assert "fee_reconciliation_retryable" in migration
+    assert "server_default=sa.true()" in migration
+    assert "nullable=False" in migration
