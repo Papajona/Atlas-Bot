@@ -137,6 +137,8 @@ def _secure_ledger_journal_trigger_owner(bind) -> None:
             migration_role text := current_user;
             role_oid oid;
             trigger_function_owner oid;
+            membership_count integer;
+            expected_membership_count integer;
             function_signature text;
             grantee_name text;
         BEGIN
@@ -170,13 +172,31 @@ def _secure_ledger_journal_trigger_owner(bind) -> None:
                     'atlas_ledger_trigger_owner has unsafe role attributes; inspect it rather than widening or reusing it';
             END IF;
 
-            IF EXISTS (
-                SELECT 1
-                FROM pg_auth_members
-                WHERE roleid = role_oid OR member = role_oid
-            ) THEN
+            -- Supabase grants the CREATEROLE migration operator one control-plane
+            -- membership in the NOLOGIN owner role. It is intentionally neither
+            -- inherited nor SETtable; accept only that exact grant and reject
+            -- every additional or reverse membership.
+            SELECT count(*) INTO membership_count
+            FROM pg_auth_members
+            WHERE roleid = role_oid OR member = role_oid;
+
+            SELECT count(*) INTO expected_membership_count
+            FROM pg_auth_members m
+            JOIN pg_roles member_role ON member_role.oid = m.member
+            JOIN pg_roles grantor_role ON grantor_role.oid = m.grantor
+            WHERE m.roleid = role_oid
+              AND member_role.rolname = 'postgres'
+              AND grantor_role.rolname = 'supabase_admin'
+              AND m.admin_option
+              AND (to_jsonb(m) ? 'inherit_option')
+              AND COALESCE((to_jsonb(m)->>'inherit_option')::boolean, false) = false
+              AND (to_jsonb(m) ? 'set_option')
+              AND COALESCE((to_jsonb(m)->>'set_option')::boolean, false) = false;
+
+            IF membership_count <> expected_membership_count
+               OR expected_membership_count > 1 THEN
                 RAISE EXCEPTION
-                    'atlas_ledger_trigger_owner must not have or be granted any role memberships';
+                    'atlas_ledger_trigger_owner may have only the exact non-inheriting, non-settable Supabase control-plane membership (before ownership transfer)';
             END IF;
 
             IF EXISTS (
@@ -296,13 +316,31 @@ def _secure_ledger_journal_trigger_owner(bind) -> None:
                     'atlas_ledger_trigger_owner does not match its required schema/table/function allowlist';
             END IF;
 
-            IF EXISTS (
-                SELECT 1
-                FROM pg_auth_members
-                WHERE roleid = role_oid OR member = role_oid
-            ) THEN
+            -- Supabase grants the CREATEROLE migration operator one control-plane
+            -- membership in the NOLOGIN owner role. It is intentionally neither
+            -- inherited nor SETtable; accept only that exact grant and reject
+            -- every additional or reverse membership.
+            SELECT count(*) INTO membership_count
+            FROM pg_auth_members
+            WHERE roleid = role_oid OR member = role_oid;
+
+            SELECT count(*) INTO expected_membership_count
+            FROM pg_auth_members m
+            JOIN pg_roles member_role ON member_role.oid = m.member
+            JOIN pg_roles grantor_role ON grantor_role.oid = m.grantor
+            WHERE m.roleid = role_oid
+              AND member_role.rolname = 'postgres'
+              AND grantor_role.rolname = 'supabase_admin'
+              AND m.admin_option
+              AND (to_jsonb(m) ? 'inherit_option')
+              AND COALESCE((to_jsonb(m)->>'inherit_option')::boolean, false) = false
+              AND (to_jsonb(m) ? 'set_option')
+              AND COALESCE((to_jsonb(m)->>'set_option')::boolean, false) = false;
+
+            IF membership_count <> expected_membership_count
+               OR expected_membership_count > 1 THEN
                 RAISE EXCEPTION
-                    'atlas_ledger_trigger_owner unexpectedly has a role membership after ownership transfer';
+                    'atlas_ledger_trigger_owner may have only the exact non-inheriting, non-settable Supabase control-plane membership (after ownership transfer)';
             END IF;
 
             IF (
