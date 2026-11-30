@@ -1,3 +1,4 @@
+import json
 """Regression for paper-order episodes that do not open a new position lifecycle."""
 import asyncio
 import uuid
@@ -442,7 +443,9 @@ def test_partial_closes_allocate_only_current_fill_and_remaining_entry_fees():
             assert len(outcomes) == 2
             assert outcomes[0].lifecycle_status == "PARTIAL_CLOSED"
             assert outcomes[1].lifecycle_status == "CLOSED"
-            assert Decimal(str(outcomes[1].closing_quantity)) == Decimal("2")
+            assert Decimal(str(outcomes[1].closing_quantity)) == Decimal("1")
+            metadata = json.loads(outcomes[1].metadata_json or "{}")
+            assert Decimal(metadata["aggregate_closing_quantity"]) == Decimal("2")
             assert Decimal(str(outcomes[1].closing_notional)) == Decimal("220")
             assert Decimal(str(outcomes[1].fee)) == Decimal("2.75")
             assert Decimal(str(outcomes[1].net_pnl)) == Decimal("17.25")
