@@ -3869,7 +3869,8 @@ async def _legacy_customer_email_conflict(db, auth_user_id: str, email: str) -> 
             # a bind parameter may prevent partial-index selection.
             from sqlalchemy import literal_column
 
-            uuid_pattern = r"^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$"
+            from .db import _UUID_AUTH_REFERENCE_PATTERN
+            uuid_pattern = _UUID_AUTH_REFERENCE_PATTERN
             statement = statement.where(
                 CustomerProfile.auth_user_id.op("!~*")(
                     literal_column(f"'{uuid_pattern}'")
@@ -3916,10 +3917,13 @@ async def _has_unmapped_legacy_customer_profile(db, auth_user_id: str) -> bool:
     bind = bind_getter() if callable(bind_getter) else getattr(db, "bind", None)
     dialect = getattr(getattr(bind, "dialect", None), "name", "")
     if dialect == "postgresql":
-        uuid_pattern = r"^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$"
+        from .db import _UUID_AUTH_REFERENCE_PATTERN
+        from sqlalchemy import literal_column
         statement = select(CustomerProfile.id).where(
             CustomerProfile.auth_user_id != auth_user_id,
-            CustomerProfile.auth_user_id.op("!~*")(uuid_pattern),
+            CustomerProfile.auth_user_id.op("!~*")(
+                literal_column("'" + _UUID_AUTH_REFERENCE_PATTERN + "'")
+            ),
         ).limit(1)
         return (await db.execute(statement)).scalar_one_or_none() is not None
     if dialect == "sqlite":
@@ -3955,7 +3959,14 @@ async def _customer_profile_effectively_active(db, profile) -> bool:
     """Resolve only this pending profile's legacy identity; preserve other inactive states."""
     status = str(getattr(profile, "status", "") or "").upper()
     if status == "ACTIVE":
-        return True
+        auth_user_id = str(getattr(profile, "auth_user_id", "") or "")
+        email = str(getattr(profile, "email", "") or "").strip()
+        conflict = (
+            await _legacy_customer_email_conflict(db, auth_user_id, email)
+            if email
+            else await _has_unmapped_legacy_customer_profile(db, auth_user_id)
+        )
+        return not conflict
     if status != "PENDING_IDENTITY_REVIEW":
         return False
     auth_user_id = str(getattr(profile, "auth_user_id", "") or "")
@@ -4004,7 +4015,7 @@ async def get_customer(
         if str(user.get("id") or "") != uid:
             raise HTTPException(401, "Customer Auth identity could not be verified")
         auth_email = str(user.get("email") or "").strip().lower()[:320]
-        if profile is None and (not auth_email or not user.get("email_confirmed_at")):
+        if not auth_email or not user.get("email_confirmed_at"):
             raise HTTPException(403, "A confirmed email address is required")
         email = auth_email or email
         user_metadata = user.get("user_metadata") if isinstance(user.get("user_metadata"), dict) else {}
