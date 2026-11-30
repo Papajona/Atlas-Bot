@@ -125,6 +125,12 @@ def _is_assignment_context(line: str, position: int) -> bool:
         return True
     if re.fullmatch(r"\s*(?:-\s*)?(?:export\s+)?", prefix, re.IGNORECASE):
         return True
+    # Dockerfile ARG/ENV and Procfile process commands introduce assignments
+    # after their structural keyword, rather than at the line start.
+    if re.fullmatch(r"\s*(?:ARG|ENV)\s+", prefix, re.IGNORECASE):
+        return True
+    if re.fullmatch(r"\s*[A-Za-z0-9_.-]+\s*:\s*", prefix):
+        return True
     # A line may contain multiple comma/semicolon-separated assignments.
     # Permit the next key only after a structural delimiter, never just after
     # arbitrary prose or another identifier.
@@ -142,7 +148,12 @@ ANGLE_PLACEHOLDER = re.compile(
 
 def _is_helper_call(value: str, remainder: str) -> bool:
     """Recognize a call expression without exempting a literal with a parenthesized note."""
-    if not (HELPER_IDENTIFIER.fullmatch(value) or CODE_ATTRIBUTE.fullmatch(value)):
+    # Function identifiers must have a code-like namespace/underscore.
+    # A long token followed by "(rotation note)" is still a secret, not a call.
+    if not (
+        CODE_ATTRIBUTE.fullmatch(value)
+        or (HELPER_IDENTIFIER.fullmatch(value) and "_" in value)
+    ):
         return False
     if not remainder.startswith("("):
         return False
@@ -385,6 +396,8 @@ def _is_bip39_wordlist_phrase(value: str) -> bool:
 def _is_likely_recovery_phrase(value: str) -> bool:
     """Detect BIP-39 and non-BIP-39 word sequences stored under a recovery-key name."""
     candidate = unicodedata.normalize("NFKD", value).replace("\u3000", " ")
+    candidate = candidate.replace("\\n", " ").replace("\\r", " ").strip()
+    candidate = candidate.strip().strip(chr(34) + chr(39) + chr(96))
     if _is_bip39_wordlist_phrase(candidate):
         return True
 
