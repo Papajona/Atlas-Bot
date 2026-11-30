@@ -438,3 +438,19 @@ def test_evaluator_preserves_causal_error_types_without_reporting_exception_mess
 
     assert report["generation_failures"] == {"causal-case": "ValueError <- RuntimeError"}
     assert secret not in rendered
+
+@pytest.mark.parametrize(
+    "malformed_warnings",
+    ["risk warning", ["risk warning", 7], {"warning": "risk warning"}],
+)
+def test_malformed_validation_warnings_fail_no_warn_expectations(malformed_warnings):
+    case = {"id": "malformed-warnings", "expect": {"no_warns": ["risk warning"]}}
+    prediction = {
+        "asset": "crypto",
+        "symbols": ["BTC/USDT"],
+        "timeframes": ["1h"],
+        "validation_warnings": malformed_warnings,
+    }
+    checks, failures = _EVAL._score_case(case, prediction)
+    assert checks == [{"field": "warning", "passed": False}]
+    assert "validation warnings malformed" in failures
