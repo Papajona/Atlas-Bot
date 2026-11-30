@@ -245,6 +245,7 @@ def test_secret_scanner_allows_normal_camel_case_helper_calls_and_flags_long_tok
         "token = generateCustomerTokenValue(customer)\n"
         "api_key = resolveSigningCredential(environment)\n"
         "password = abcdefghijklmnopqrst(rotation)\n"
+        "api_key = aB8cD9eF0gH1iJ2kL3mN4(rotation)\n"
     )
     (tmp_path / "helper-calls.py").write_text(source, encoding="utf-8")
     monkeypatch.setattr(check_no_secrets, "ROOT", tmp_path)
@@ -254,6 +255,7 @@ def test_secret_scanner_allows_normal_camel_case_helper_calls_and_flags_long_tok
     assert not any("helper-calls.py:1:" in item for item in findings)
     assert not any("helper-calls.py:2:" in item for item in findings)
     assert any("helper-calls.py:3: credential-like assignment" in item for item in findings)
+    assert any("helper-calls.py:4: credential-like assignment" in item for item in findings)
 
 
 def test_secret_scanner_does_not_exempt_parenthesized_config_credentials(
