@@ -65,7 +65,7 @@ def test_customer_profile_provision_uses_only_authenticated_identity_and_never_r
     assert 'user.id !== userId' in source
     assert 'auth_user_id: userId' in source
     assert 'auth_user_id: userId' in source
-    assert 'status: "ACTIVE"' in source
+    assert 'status: "PENDING_IDENTITY_REVIEW"' in source
     assert "created_at: now" in source
     assert "updated_at: now" in source
     assert "email: email.slice" not in source
@@ -105,7 +105,7 @@ def test_customer_profile_provisioning_never_writes_plaintext_into_encrypted_pro
     ]
 
     assert "auth_user_id: userId" in insert
-    assert 'status: "ACTIVE"' in insert
+    assert 'status: "PENDING_IDENTITY_REVIEW"' in insert
     assert "created_at: now" in insert
     assert "updated_at: now" in insert
     assert "email:" not in insert
