@@ -937,9 +937,14 @@ jobs:
               END IF;
           END
           $create_supabase_migration_probe_roles$;
+          -- Reproduce the Supabase control-plane grant chain. The temporary ADMIN
+          -- membership gives supabase_admin authority to create the canonical postgres
+          -- membership; remove it immediately so only the expected edge remains.
+          GRANT atlas_ledger_trigger_owner TO supabase_admin WITH ADMIN OPTION;
           GRANT atlas_ledger_trigger_owner TO postgres
               WITH ADMIN OPTION, INHERIT FALSE, SET FALSE
               GRANTED BY supabase_admin;
+          REVOKE atlas_ledger_trigger_owner FROM supabase_admin;
           SQL
           PGPASSWORD=test_password createdb -h 127.0.0.1 -U atlas -O postgres atlas_migration_probe
           docker run --rm --network host --user "$(id -u):$(id -g)" -e PGPASSWORD=test_password -v /tmp:/tmp \
