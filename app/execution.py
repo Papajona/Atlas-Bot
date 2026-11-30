@@ -90,15 +90,20 @@ def _aggregate_completed_strategy_outcomes(outcomes):
         and Decimal(str(getattr(row, "closing_quantity", 0) or 0)) > 0
         for row in rows
     )
+    # Preserve the final row actual fill quantity: fee reconciliation uses
+    # each row closing_quantity to prove it reconciles to the broker order.
+    # Store whole-trade values separately for risk consumers.
     if notional_complete and total_notional > 0 and total_quantity > 0:
-        final.closing_quantity = total_quantity
         final.closing_notional = total_notional
-        final.net_return_bps = float(total_net_pnl / total_notional * Decimal("10000"))
+        final.net_return_bps = (
+            float(total_net_pnl / total_notional * Decimal("10000"))
+            if all(bool(getattr(row, "fee_basis_complete", False)) for row in rows)
+            else None
+        )
         final.return_bps = float(total_realized_pnl / total_notional * Decimal("10000"))
     else:
-        final.closing_quantity = Decimal("0")
         final.closing_notional = Decimal("0")
-        final.net_return_bps = 0.0
+        final.net_return_bps = None
         final.return_bps = 0.0
     final.net_pnl = total_net_pnl
     final.realized_pnl = total_realized_pnl
@@ -116,8 +121,13 @@ def _aggregate_completed_strategy_outcomes(outcomes):
     if isinstance(metadata, dict):
         metadata["aggregate_fill_count"] = len(rows)
         metadata["total_closing_notional"] = str(final.closing_notional)
-        metadata["net_pnl"] = str(total_net_pnl)
+        metadata["aggregate_closing_quantity"] = str(total_quantity if notional_complete else Decimal("0"))
+        metadata["net_pnl"] = str(total_net_pnl) if final.fee_basis_complete else None
+        metadata["aggregate_net_pnl"] = str(total_net_pnl) if final.fee_basis_complete else None
         metadata["aggregate_fee_basis_complete"] = bool(final.fee_basis_complete)
+        metadata["aggregate_net_return_bps"] = (
+            str(final.net_return_bps) if final.net_return_bps is not None else None
+        )
         final.metadata_json = json.dumps(metadata, default=str)
     return final
 
