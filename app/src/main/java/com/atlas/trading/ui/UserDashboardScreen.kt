@@ -964,6 +964,13 @@ private fun PaperTradeDialog(
                                     color = theme.textMuted,
                                     fontSize = 11.sp
                                 )
+                                if (order.orderType == "LIMIT" && order.limitPrice != null) {
+                                    Text(
+                                        "Limit price ${order.limitPrice} USDT",
+                                        color = theme.textMuted,
+                                        fontSize = 11.sp
+                                    )
+                                }
                                 if (order.status in setOf("SUBMITTED", "PARTIALLY_FILLED")) {
                                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                         TextButton(
