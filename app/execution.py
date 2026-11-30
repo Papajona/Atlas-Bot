@@ -179,7 +179,11 @@ async def _recent_completed_trade_returns(db, customer_id: int | None, limit: in
                 metadata = json.loads(row.metadata_json or "{}")
             except (TypeError, ValueError):
                 continue
-            if isinstance(metadata, dict) and "aggregate_notional_complete" in metadata:
+            if (
+                isinstance(metadata, dict)
+                and "aggregate_notional_complete" in metadata
+                and str(getattr(row, "lifecycle_status", "")).upper() == "CLOSED"
+            ):
                 aggregate_rows.append((row, metadata))
 
         if aggregate_rows:
