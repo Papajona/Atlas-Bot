@@ -17,13 +17,18 @@ async def read_limited_body(request, max_bytes: int) -> bytes:
     if declared_length is not None:
         if not declared_length.isascii() or not declared_length.isdecimal():
             raise HTTPException(400, "Invalid Content-Length")
-        try:
-            declared_size = int(declared_length)
-        except ValueError as exc:
-            # Python limits decimal-string-to-int conversion length. Treat an
-            # oversized numeric header as malformed instead of leaking a 500.
-            raise HTTPException(400, "Invalid Content-Length") from exc
-        if declared_size > max_bytes:
+        # Compare canonical decimal strings before conversion so an attacker-
+        # sized integer cannot trigger Python's digit-limit ValueError (or costly
+        # big-integer conversion). Leading zeroes remain semantically valid.
+        normalized_length = declared_length.lstrip("0") or "0"
+        maximum_length = str(max_bytes)
+        if (
+            len(normalized_length) > len(maximum_length)
+            or (
+                len(normalized_length) == len(maximum_length)
+                and normalized_length > maximum_length
+            )
+        ):
             raise HTTPException(413, "Webhook payload too large")
 
     body = bytearray()
