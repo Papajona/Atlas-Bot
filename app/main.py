@@ -7460,22 +7460,16 @@ async def customer_benchmark_capture_status(authorization: str | None = Header(d
     """Return only the signed-in customer's count of unexpired opted-in captures."""
     async with SessionLocal() as db:
         profile, _claims = await get_customer(authorization, db, require_aal2=False)
-        from .benchmark_capture import (
-            benchmark_capture_permissions,
-            purge_expired_benchmark_captures,
-        )
+        from .benchmark_capture import benchmark_capture_permissions
         permissions = await benchmark_capture_permissions(db)
-        if not permissions["can_select"] or not permissions["can_delete"]:
+        if not permissions["can_select"]:
             return {
                 "status": "UNAVAILABLE",
                 "count": None,
                 "retention_days": _BENCHMARK_CAPTURE_RETENTION_DAYS,
                 "consent_version": "atlas-strategy-benchmark-v1",
-                "reason": "benchmark capture storage is unavailable to this read-only runtime",
+                "reason": "benchmark capture storage is unavailable to this runtime",
             }
-        # Expiry deletion is a platform-wide maintenance operation; never
-        # expose its aggregate row count in a customer-scoped response.
-        await purge_expired_benchmark_captures(db)
         now = datetime.now(timezone.utc)
         count = int((await db.execute(
             select(func.count(BenchmarkPromptCapture.id)).where(
@@ -8189,6 +8183,8 @@ async def risk_dashboard_metrics(
                 StrategyOutcome.customer_id.is_(None),
                 StrategyOutcome.lifecycle_status == "CLOSED",
                 StrategyOutcome.closing_notional > 0,
+                StrategyOutcome.fee_basis_complete.is_(True),
+                StrategyOutcome.fee_basis_complete.is_(True),
             )
             .group_by(StrategyOutcome.trade_id)
             .subquery()
