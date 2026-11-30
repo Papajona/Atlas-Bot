@@ -18,6 +18,7 @@ logger = logging.getLogger(__name__)
 CONSENT_VERSION = "atlas-strategy-benchmark-v1"
 RETENTION_DAYS = 90
 MAX_CAPTURES_PER_24_HOURS = 20
+_BENCHMARK_CAPTURE_ADVISORY_LOCK_NAMESPACE = 17012026
 
 _EMAIL_RE = re.compile(r"(?i)\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b")
 _SECRET_RE = re.compile(
@@ -63,6 +64,51 @@ async def purge_expired_benchmark_captures(db, *, now: datetime | None = None) -
         delete(BenchmarkPromptCapture).where(BenchmarkPromptCapture.expires_at <= cutoff)
     )
     return max(0, int(result.rowcount or 0))
+
+
+async def delete_customer_benchmark_captures(db, *, customer_id: int) -> int:
+    """Delete and verify all captures for one customer in one serialized transaction.
+
+    The same transaction-level advisory lock is used by capture insertion. This
+    prevents a concurrent opt-in submission from racing the delete/count check.
+    The caller owns the transaction and must commit only after this returns.
+    """
+    if isinstance(customer_id, bool) or not isinstance(customer_id, int) or customer_id <= 0:
+        raise ValueError("customer_id must be a positive integer")
+
+    bind = db.get_bind()
+    if bind.dialect.name == "postgresql":
+        await db.execute(
+            text("SELECT pg_advisory_xact_lock(:namespace, :customer_id)"),
+            {
+                "namespace": _BENCHMARK_CAPTURE_ADVISORY_LOCK_NAMESPACE,
+                "customer_id": customer_id,
+            },
+        )
+
+    before = int((await db.execute(
+        select(func.count(BenchmarkPromptCapture.id)).where(
+            BenchmarkPromptCapture.customer_id == customer_id
+        )
+    )).scalar_one() or 0)
+
+    await db.execute(
+        delete(BenchmarkPromptCapture).where(
+            BenchmarkPromptCapture.customer_id == customer_id
+        )
+    )
+
+    remaining = int((await db.execute(
+        select(func.count(BenchmarkPromptCapture.id)).where(
+            BenchmarkPromptCapture.customer_id == customer_id
+        )
+    )).scalar_one() or 0)
+    if remaining:
+        raise RuntimeError(
+            "benchmark capture deletion did not remove every customer submission"
+        )
+    return before - remaining
+
 
 def contains_obvious_sensitive_text(prompt: str) -> bool:
     """Conservative guard for obvious contact/credential strings; not a PII detector."""
@@ -116,8 +162,14 @@ async def capture_strategy_prompt(
             # be bypassed by two requests that both observe the same previous count.
             if db.get_bind().dialect.name == "postgresql":
                 await db.execute(
-                    text("SELECT pg_advisory_xact_lock(17012026, :customer_id)"),
-                    {"customer_id": customer_id},
+                    text(
+                        "SELECT pg_advisory_xact_lock("
+                        ":namespace, :customer_id)"
+                    ),
+                    {
+                        "namespace": _BENCHMARK_CAPTURE_ADVISORY_LOCK_NAMESPACE,
+                        "customer_id": customer_id,
+                    },
                 )
             recent = int((await db.execute(
                 select(func.count(BenchmarkPromptCapture.id)).where(
