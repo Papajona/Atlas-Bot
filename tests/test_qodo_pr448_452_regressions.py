@@ -1202,6 +1202,7 @@ def test_customer_auth_rechecks_empty_jwt_email_even_when_profile_has_persisted_
     [
         pytest.param(("email_confirmed_at", None), id="null-email-confirmed-at"),
         pytest.param(("email_verified", False), id="false-email-verified"),
+        pytest.param(None, id="missing-confirmation-claims"),
     ],
 )
 def test_customer_auth_rechecks_existing_profile_for_explicit_unconfirmed_jwt_claim(
@@ -1231,13 +1232,15 @@ def test_customer_auth_rechecks_existing_profile_for_explicit_unconfirmed_jwt_cl
     auth_calls = []
 
     async def claims_with_unconfirmed_email(_authorization, *, require_aal2=True):
-        claim_name, claim_value = confirmation_claim
-        return {
+        token_claims = {
             "sub": "existing-unconfirmed-customer",
             "email": "stored@example.test",
-            claim_name: claim_value,
             "user_metadata": {"full_name": "Existing Customer"},
         }
+        if confirmation_claim is not None:
+            claim_name, claim_value = confirmation_claim
+            token_claims[claim_name] = claim_value
+        return token_claims
 
     async def unconfirmed_auth_user(token):
         auth_calls.append(token)
