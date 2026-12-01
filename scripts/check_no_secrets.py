@@ -722,6 +722,27 @@ def _find_yaml_sensitive_assignments(text: str) -> dict[int, str]:
             return findings
 
         if isinstance(node, MappingNode):
+            # Credential inventories and Kubernetes-style environment lists often
+            # store the sensitive key name beside its value:
+            #   - name: API_TOKEN
+            #     value: <secret>
+            # Inspect that relationship instead of treating the generic "value"
+            # field as sensitive everywhere in YAML.
+            scalar_fields = {
+                key_node.value.lower(): value_node
+                for key_node, value_node in node.value
+                if isinstance(key_node, ScalarNode)
+            }
+            credential_name_node = scalar_fields.get("name") or scalar_fields.get("key")
+            credential_value_node = scalar_fields.get("value")
+            if (
+                isinstance(credential_name_node, ScalarNode)
+                and credential_value_node is not None
+                and YAML_CREDENTIAL_KEY.fullmatch(credential_name_node.value.strip())
+            ):
+                credential_name = credential_name_node.value.strip()
+                if _yaml_value_is_sensitive(credential_name, credential_value_node):
+                    findings[credential_name_node.start_mark.line + 1] = credential_name
             for key_node, value_node in reversed(node.value):
                 if isinstance(key_node, ScalarNode):
                     key = key_node.value
