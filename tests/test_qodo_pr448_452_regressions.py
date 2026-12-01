@@ -781,3 +781,77 @@ def test_recent_platform_risk_returns_select_only_latest_closed_row_per_trade(tm
             await engine.dispose()
 
     asyncio.run(run())
+
+
+def test_customer_auth_rechecks_existing_profile_for_explicit_unconfirmed_jwt_claims(
+    monkeypatch,
+):
+    import pytest
+    from fastapi import HTTPException
+    from types import SimpleNamespace
+    from app import main
+
+    class Result:
+        def __init__(self, profile):
+            self.profile = profile
+
+        def scalar_one_or_none(self):
+            return self.profile
+
+    class Database:
+        def __init__(self, profile):
+            self.profile = profile
+
+        async def execute(self, _statement):
+            return Result(self.profile)
+
+        async def flush(self):
+            return None
+
+    for claim_name, claim_value in (
+        ("email_confirmed_at", None),
+        ("email_verified", False),
+    ):
+        profile = SimpleNamespace(
+            id=905,
+            auth_user_id="existing-unconfirmed-customer",
+            email="stored@example.test",
+            display_name="Existing Customer",
+            status="ACTIVE",
+        )
+        auth_calls = []
+
+        async def claims_with_explicit_unconfirmed_email(
+            _authorization, *, require_aal2=True
+        ):
+            return {
+                "sub": "existing-unconfirmed-customer",
+                "email": "stored@example.test",
+                claim_name: claim_value,
+                "user_metadata": {"full_name": "Existing Customer"},
+            }
+
+        async def unconfirmed_auth_user(token):
+            auth_calls.append(token)
+            return {
+                "id": "existing-unconfirmed-customer",
+                "email": "stored@example.test",
+                "email_confirmed_at": None,
+                "user_metadata": {},
+            }
+
+        monkeypatch.setattr(main, "customer_claims", claims_with_explicit_unconfirmed_email)
+        monkeypatch.setattr(main, "_supabase_user", unconfirmed_auth_user)
+
+        with pytest.raises(HTTPException) as raised:
+            asyncio.run(
+                main.get_customer(
+                    "Bearer unconfirmed-token",
+                    Database(profile),
+                    require_aal2=False,
+                )
+            )
+
+        assert raised.value.status_code == 403
+        assert raised.value.detail == "A confirmed email address is required"
+        assert auth_calls == ["unconfirmed-token"]
