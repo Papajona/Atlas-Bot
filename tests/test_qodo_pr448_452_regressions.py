@@ -23,6 +23,7 @@ def test_customer_profile_backfill_encrypts_auth_pii_and_checks_legacy_identity(
     assert "PENDING_IDENTITY_REVIEW" in block
     assert "needs_auth_identity = (" in block
     assert "jwt_email_unconfirmed" in block
+    assert "jwt_email_missing" in block
     assert "or profile is None" in block
     assert "not str(profile.email or" in block
     assert "await _has_unmapped_legacy_customer_profile(db, uid)" in block
@@ -327,6 +328,7 @@ def test_customer_identity_backfill_does_not_fetch_auth_for_blank_display_name_o
     assert "not str(profile.display_name or" not in customer
     assert "needs_auth_identity = (" in customer
     assert "jwt_email_unconfirmed" in customer
+    assert "jwt_email_missing" in customer
     assert "or profile is None" in customer
     assert "not str(profile.email or" in customer
     assert "profile.status = \"PENDING_IDENTITY_REVIEW\"" not in customer
@@ -779,3 +781,65 @@ def test_customer_auth_rechecks_existing_profile_for_explicit_unconfirmed_jwt_cl
         assert raised.value.status_code == 403
         assert raised.value.detail == "A confirmed email address is required"
         assert auth_calls == ["unconfirmed-token"]
+
+
+def test_customer_auth_rechecks_empty_jwt_email_even_when_profile_has_persisted_email(
+    monkeypatch,
+):
+    import pytest
+    from fastapi import HTTPException
+    from types import SimpleNamespace
+    from app import main
+
+    profile = SimpleNamespace(
+        id=906,
+        auth_user_id="existing-customer-with-empty-jwt-email",
+        email="stored@example.test",
+        display_name="Existing Customer",
+        status="ACTIVE",
+    )
+
+    class Result:
+        def scalar_one_or_none(self):
+            return profile
+
+    class Database:
+        async def execute(self, _statement):
+            return Result()
+
+        async def flush(self):
+            return None
+
+    auth_calls = []
+
+    async def claims_with_empty_email(_authorization, *, require_aal2=True):
+        return {
+            "sub": "existing-customer-with-empty-jwt-email",
+            "email": "",
+            "user_metadata": {"full_name": "Existing Customer"},
+        }
+
+    async def unconfirmed_auth_user(token):
+        auth_calls.append(token)
+        return {
+            "id": "existing-customer-with-empty-jwt-email",
+            "email": "stored@example.test",
+            "email_confirmed_at": None,
+            "user_metadata": {},
+        }
+
+    monkeypatch.setattr(main, "customer_claims", claims_with_empty_email)
+    monkeypatch.setattr(main, "_supabase_user", unconfirmed_auth_user)
+
+    with pytest.raises(HTTPException) as raised:
+        asyncio.run(
+            main.get_customer(
+                "Bearer verified-token",
+                Database(),
+                require_aal2=False,
+            )
+        )
+
+    assert raised.value.status_code == 403
+    assert raised.value.detail == "A confirmed email address is required"
+    assert auth_calls == ["verified-token"]
