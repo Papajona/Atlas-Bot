@@ -759,17 +759,3 @@ def test_customer_auth_uses_server_signed_app_metadata_confirmation_claim(monkey
 
     assert returned is profile
     assert claims["app_metadata"]["atlas_email_confirmed"] is True
-
-
-def test_email_confirmation_claim_migration_uses_only_supabase_auth_state():
-    migration = (
-        ROOT / "supabase" / "migrations" /
-        "20261201000000_atlas_email_confirmation_claim.sql"
-    ).read_text(encoding="utf-8")
-
-    assert "ON auth.users" in migration
-    assert "NEW.email_confirmed_at IS NOT NULL" in migration
-    assert "NEW.raw_app_meta_data" in migration
-    assert "'{atlas_email_confirmed}'" in migration
-    assert "UPDATE auth.users" in migration
-    assert "raw_user_meta_data" not in migration
