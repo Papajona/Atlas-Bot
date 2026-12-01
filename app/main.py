@@ -4040,6 +4040,19 @@ async def _quarantine_customer_identity_review(profile_id: int) -> bool:
         return status == "PENDING_IDENTITY_REVIEW"
 
 
+def _customer_display_name(metadata) -> str:
+    """Resolve a customer display name from authoritative Auth metadata fields."""
+    if not isinstance(metadata, dict):
+        return ""
+    for field in ("full_name", "name", "display_name"):
+        value = str(metadata.get(field) or "").strip()
+        if value:
+            return value[:160]
+    given_name = str(metadata.get("given_name") or metadata.get("first_name") or "").strip()
+    family_name = str(metadata.get("family_name") or metadata.get("last_name") or "").strip()
+    return " ".join(part for part in (given_name, family_name) if part)[:160]
+
+
 async def get_customer(
     authorization: str | None,
     db,
@@ -4092,7 +4105,7 @@ async def get_customer(
         )
     )
     metadata = claims.get("user_metadata") if isinstance(claims.get("user_metadata"), dict) else {}
-    name = str(metadata.get("full_name") or metadata.get("name") or "").strip()[:160]
+    name = _customer_display_name(metadata)
 
     # Prefer already-persisted encrypted PII when the verified JWT omits a
     # field. A missing display name is not a reason to call Supabase Auth:
@@ -4109,6 +4122,10 @@ async def get_customer(
         or jwt_email_unconfirmed
         or profile is None
         or not str(profile.email or "").strip()
+        # A confirmed JWT may omit optional user metadata. Fetch Auth once the
+        # persisted profile also lacks a display name, so an existing account can
+        # be backfilled without making named profiles depend on an Auth round-trip.
+        or not name
     )
     if needs_auth_identity:
         user = await _supabase_user(_bearer_token(authorization))
@@ -4119,7 +4136,7 @@ async def get_customer(
             raise HTTPException(403, "A confirmed email address is required")
         email = auth_email or email
         user_metadata = user.get("user_metadata") if isinstance(user.get("user_metadata"), dict) else {}
-        name = str(user_metadata.get("full_name") or user_metadata.get("name") or name).strip()[:160]
+        name = _customer_display_name(user_metadata) or name
     if not email:
         raise HTTPException(403, "A confirmed email address is required")
 
