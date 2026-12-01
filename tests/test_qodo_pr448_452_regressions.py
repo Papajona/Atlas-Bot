@@ -1135,10 +1135,17 @@ def test_identity_summary_can_show_pending_status_without_reactivating_account(m
     assert returned.identity_review_required is False
     assert subscription_calls == []
 
-def test_customer_auth_reuses_persisted_email_when_jwt_omits_email(monkeypatch):
+def test_customer_auth_rechecks_empty_jwt_email_even_when_profile_has_persisted_email(
+    monkeypatch,
+):
+    import pytest
+    from fastapi import HTTPException
+    from types import SimpleNamespace
+    from app import main
+
     profile = SimpleNamespace(
-        id=901,
-        auth_user_id="existing-customer",
+        id=906,
+        auth_user_id="existing-customer-with-empty-jwt-email",
         email="stored@example.test",
         display_name="Existing Customer",
         status="ACTIVE",
@@ -1156,44 +1163,38 @@ def test_customer_auth_reuses_persisted_email_when_jwt_omits_email(monkeypatch):
             return None
 
     auth_calls = []
-    compared_emails = []
 
-    async def verified_claims(_authorization, *, require_aal2=True):
+    async def claims_with_empty_email(_authorization, *, require_aal2=True):
         return {
-            "sub": "existing-customer",
+            "sub": "existing-customer-with-empty-jwt-email",
             "email": "",
+            "user_metadata": {"full_name": "Existing Customer"},
+        }
+
+    async def unconfirmed_auth_user(token):
+        auth_calls.append(token)
+        return {
+            "id": "existing-customer-with-empty-jwt-email",
+            "email": "stored@example.test",
+            "email_confirmed_at": None,
             "user_metadata": {},
         }
 
-    async def unexpected_auth_user(token):
-        auth_calls.append(token)
-        raise AssertionError("persisted customer email must not trigger an Auth round-trip")
+    monkeypatch.setattr(main, "customer_claims", claims_with_empty_email)
+    monkeypatch.setattr(main, "_supabase_user", unconfirmed_auth_user)
 
-    async def no_legacy_conflict(_db, _uid, email):
-        compared_emails.append(email)
-        return False
-
-    async def ensure_subscription(_db, _profile):
-        return None
-
-    monkeypatch.setattr(main, "customer_claims", verified_claims)
-    monkeypatch.setattr(main, "_supabase_user", unexpected_auth_user)
-    monkeypatch.setattr(main, "_legacy_customer_email_conflict", no_legacy_conflict)
-    monkeypatch.setattr(main, "_ensure_customer_subscription", ensure_subscription)
-
-    returned, claims = asyncio.run(
-        main.get_customer(
-            "Bearer verified-token",
-            Database(),
-            require_aal2=False,
+    with pytest.raises(HTTPException) as raised:
+        asyncio.run(
+            main.get_customer(
+                "Bearer verified-token",
+                Database(),
+                require_aal2=False,
+            )
         )
-    )
 
-    assert claims["sub"] == "existing-customer"
-    assert returned is profile
-    assert returned.email == "stored@example.test"
-    assert auth_calls == []
-    assert compared_emails == []
+    assert raised.value.status_code == 403
+    assert raised.value.detail == "A confirmed email address is required"
+    assert auth_calls == ["verified-token"]
 
 
 @pytest.mark.parametrize(
