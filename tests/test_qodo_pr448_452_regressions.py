@@ -293,3 +293,65 @@ def test_customer_auth_rechecks_existing_profile_for_explicit_unconfirmed_jwt_cl
         assert raised.value.status_code == 403
         assert raised.value.detail == "A confirmed email address is required"
         assert auth_calls == ["unconfirmed-token"]
+
+
+def test_customer_auth_rechecks_empty_jwt_email_even_when_profile_has_persisted_email(
+    monkeypatch,
+):
+    import pytest
+    from fastapi import HTTPException
+    from types import SimpleNamespace
+    from app import main
+
+    profile = SimpleNamespace(
+        id=906,
+        auth_user_id="existing-customer-with-empty-jwt-email",
+        email="stored@example.test",
+        display_name="Existing Customer",
+        status="ACTIVE",
+    )
+
+    class Result:
+        def scalar_one_or_none(self):
+            return profile
+
+    class Database:
+        async def execute(self, _statement):
+            return Result()
+
+        async def flush(self):
+            return None
+
+    auth_calls = []
+
+    async def claims_with_empty_email(_authorization, *, require_aal2=True):
+        return {
+            "sub": "existing-customer-with-empty-jwt-email",
+            "email": "",
+            "user_metadata": {"full_name": "Existing Customer"},
+        }
+
+    async def unconfirmed_auth_user(token):
+        auth_calls.append(token)
+        return {
+            "id": "existing-customer-with-empty-jwt-email",
+            "email": "stored@example.test",
+            "email_confirmed_at": None,
+            "user_metadata": {},
+        }
+
+    monkeypatch.setattr(main, "customer_claims", claims_with_empty_email)
+    monkeypatch.setattr(main, "_supabase_user", unconfirmed_auth_user)
+
+    with pytest.raises(HTTPException) as raised:
+        asyncio.run(
+            main.get_customer(
+                "Bearer verified-token",
+                Database(),
+                require_aal2=False,
+            )
+        )
+
+    assert raised.value.status_code == 403
+    assert raised.value.detail == "A confirmed email address is required"
+    assert auth_calls == ["verified-token"]
