@@ -93,6 +93,9 @@ def test_secret_scanner_detects_credentials_in_yaml_name_value_lists(tmp_path, m
         "credentials:\n"
         "  - key: " + credential_private_name + "\n"
         "    value: " + private_value + "\n"
+        "raw_entries:\n"
+        "  - " + credential_token_name + "=" + token_value + "\n"
+        "  - FEATURE_FLAG=enabled\n"
     )
     (tmp_path / "credential-lists.yml").write_text(document, encoding="utf-8")
     monkeypatch.setattr(check_no_secrets, "ROOT", tmp_path)
@@ -102,6 +105,7 @@ def test_secret_scanner_detects_credentials_in_yaml_name_value_lists(tmp_path, m
     assert any("credential-lists.yml:2: seed/private-key assignment" in item for item in findings)
     assert any("credential-lists.yml:6: seed/private-key assignment" in item for item in findings)
     assert any("credential-lists.yml:11: seed/private-key assignment" in item for item in findings)
+    assert any("credential-lists.yml:14: seed/private-key assignment" in item for item in findings)
     assert not any("credential-lists.yml:4:" in item for item in findings)
     assert not any("credential-lists.yml:8:" in item for item in findings)
 
