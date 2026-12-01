@@ -36,6 +36,7 @@ def test_customer_profile_backfill_encrypts_auth_pii_and_checks_legacy_identity(
     normalized_block = " ".join(block.split())
     assert 'needs_auth_identity = ( jwt_email_missing or jwt_email_unconfirmed or profile is None or not str(profile.email or "").strip() )' in normalized_block
     assert "await _has_unmapped_legacy_customer_profile(db, uid)" in block
+    assert "await _legacy_customer_email_conflict(db, uid, email)" in block
     assert "casefold()" in block
 
 
