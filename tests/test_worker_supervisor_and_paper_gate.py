@@ -49,13 +49,22 @@ def test_customer_forex_paper_cycle_stops_before_market_data_or_ai(monkeypatch):
         risk_fraction=0.01, interval_seconds=900, mode="PAPER",
         status="RUNNING", next_run_at=None, last_error="",
     )
-    profile = SimpleNamespace(id=12, status="ACTIVE")
+    profile = SimpleNamespace(
+        id=12,
+        auth_user_id="8e9c7e76-f8b6-4caa-96c4-0e451f4e2b12",
+        email="customer-12@example.test",
+        status="ACTIVE",
+    )
     account = SimpleNamespace(id=31, status="ACTIVE", equity=10000.0)
     state = SimpleNamespace(kill_switch=False, live_enabled=False)
 
     class Result:
         def scalar_one_or_none(self):
             return bot
+
+        def all(self):
+            # The identity-collision query has no legacy rows in this fixture.
+            return []
 
     class FakeDB:
         async def __aenter__(self):
@@ -123,13 +132,22 @@ def test_persisted_bot_invalid_risk_fraction_stops_before_market_data_or_ai(monk
         status="RUNNING", next_run_at=None, last_error="",
         last_decision="", last_stage="",
     )
-    profile = SimpleNamespace(id=13, status="ACTIVE")
+    profile = SimpleNamespace(
+        id=13,
+        auth_user_id="8e9c7e76-f8b6-4caa-96c4-0e451f4e2b13",
+        email="customer-13@example.test",
+        status="ACTIVE",
+    )
     account = SimpleNamespace(id=32, status="ACTIVE", equity=10000.0)
     state = SimpleNamespace(kill_switch=False, live_enabled=False)
 
     class Result:
         def scalar_one_or_none(self):
             return bot
+
+        def all(self):
+            # The identity-collision query has no legacy rows in this fixture.
+            return []
 
     class FakeDB:
         async def __aenter__(self):
@@ -197,13 +215,22 @@ def test_persisted_live_bot_invalid_equity_stops_before_market_data_or_ai(monkey
         status="RUNNING", next_run_at=None, last_error="",
         last_decision="", last_stage="",
     )
-    profile = SimpleNamespace(id=14, status="ACTIVE")
+    profile = SimpleNamespace(
+        id=14,
+        auth_user_id="8e9c7e76-f8b6-4caa-96c4-0e451f4e2b14",
+        email="customer-14@example.test",
+        status="ACTIVE",
+    )
     account = SimpleNamespace(id=33, status="ACTIVE", equity=equity)
     state = SimpleNamespace(kill_switch=False, live_enabled=True)
 
     class Result:
         def scalar_one_or_none(self):
             return bot
+
+        def all(self):
+            # The identity-collision query has no legacy rows in this fixture.
+            return []
 
     class FakeDB:
         async def __aenter__(self):
@@ -271,7 +298,12 @@ def test_supervisor_invalid_persisted_risk_stops_bot_on_first_cycle(monkeypatch,
         status="RUNNING", next_run_at=None, last_error="",
         last_decision="", last_stage="", consecutive_errors=0, last_run_at=None,
     )
-    profile = SimpleNamespace(id=15, status="ACTIVE")
+    profile = SimpleNamespace(
+        id=15,
+        auth_user_id="8e9c7e76-f8b6-4caa-96c4-0e451f4e2b15",
+        email="customer-15@example.test",
+        status="ACTIVE",
+    )
     account = SimpleNamespace(id=34, status="ACTIVE", equity=10000.0)
     state = SimpleNamespace(kill_switch=False, live_enabled=False)
 
@@ -280,10 +312,11 @@ def test_supervisor_invalid_persisted_risk_stops_bot_on_first_cycle(monkeypatch,
             return bot
 
         def scalars(self):
-            return self
+            return SimpleNamespace(all=lambda: [bot])
 
         def all(self):
-            return [bot]
+            # The separate customer-identity collision check has no matching row.
+            return []
 
     class FakeDB:
         async def __aenter__(self):
@@ -350,7 +383,12 @@ def test_supervisor_preserves_risk_stop_when_decision_recording_raises(monkeypat
         status="RUNNING", next_run_at=None, last_error="", last_decision="",
         last_stage="", consecutive_errors=0, last_run_at=None,
     )
-    profile = SimpleNamespace(id=15, status="ACTIVE")
+    profile = SimpleNamespace(
+        id=15,
+        auth_user_id="8e9c7e76-f8b6-4caa-96c4-0e451f4e2b15",
+        email="customer-15@example.test",
+        status="ACTIVE",
+    )
     account = SimpleNamespace(id=34, status="ACTIVE", equity=10000.0)
     state = SimpleNamespace(kill_switch=False, live_enabled=False)
 
@@ -359,10 +397,11 @@ def test_supervisor_preserves_risk_stop_when_decision_recording_raises(monkeypat
             return bot
 
         def scalars(self):
-            return self
+            return SimpleNamespace(all=lambda: [bot])
 
         def all(self):
-            return [bot]
+            # The separate customer-identity collision check has no matching row.
+            return []
 
     class FakeDB:
         async def __aenter__(self):
