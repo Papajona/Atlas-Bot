@@ -361,3 +361,72 @@ def test_oanda_fee_history_transport_failure_does_not_raise_out_of_reconcile():
     assert order["status"] == "closed"
     assert order["filled"] == 0
     assert "_atlas_fee_history_complete" not in order
+
+
+
+def test_oanda_cross_currency_practice_fee_uses_transaction_time_quote_conversion():
+    broker = OandaBroker.__new__(OandaBroker)
+    broker.config = OandaConfig("practice-account", "practice-token", True)
+
+    def fake(method, path, **kwargs):
+        if path.endswith("/orders/77"):
+            return {"order": {
+                "id": "77", "state": "FILLED", "instrument": "EUR_GBP",
+                "fillingTransactionID": "91",
+            }}
+        if path.endswith("/transactions/91"):
+            return {"transaction": {
+                "id": "91", "type": "ORDER_FILL", "orderID": "77",
+                "instrument": "EUR_GBP", "units": "100", "price": "0.8500",
+                "commission": "0.25",
+                "homeConversionFactors": {
+                    "gainQuoteHome": "1.24",
+                    "lossQuoteHome": "1.25",
+                    "gainBaseHome": "1.10",
+                    "lossBaseHome": "1.11",
+                },
+            }}
+        if path.endswith("/accounts/practice-account"):
+            return {"account": {"currency": "USD"}}
+        raise AssertionError(path)
+
+    broker._request = fake
+    history = broker.fetch_order_fee_history("77", "EUR_GBP", "100")
+
+    assert history == [{
+        "id": "91",
+        "order": "77",
+        "amount": "100",
+        "price": "0.85",
+        "fee": {"cost": "0.2", "currency": "GBP"},
+    }]
+
+
+def test_oanda_cross_currency_practice_fee_fails_closed_without_valid_conversion():
+    import pytest
+
+    for conversion_factors in (None, {}, {"lossQuoteHome": "0"}, {"lossQuoteHome": "NaN"}):
+        broker = OandaBroker.__new__(OandaBroker)
+        broker.config = OandaConfig("practice-account", "practice-token", True)
+
+        def fake(method, path, **kwargs):
+            if path.endswith("/orders/77"):
+                return {"order": {
+                    "id": "77", "state": "FILLED", "instrument": "EUR_GBP",
+                    "fillingTransactionID": "91",
+                }}
+            if path.endswith("/transactions/91"):
+                transaction = {
+                    "id": "91", "type": "ORDER_FILL", "orderID": "77",
+                    "instrument": "EUR_GBP", "units": "100", "price": "0.8500",
+                    "commission": "0.25",
+                }
+                if conversion_factors is not None:
+                    transaction["homeConversionFactors"] = conversion_factors
+                return {"transaction": transaction}
+            if path.endswith("/accounts/practice-account"):
+                return {"account": {"currency": "USD"}}
+            raise AssertionError(path)
+
+        broker._request = fake
+        assert broker.fetch_order_fee_history("77", "EUR_GBP", "100") is None
