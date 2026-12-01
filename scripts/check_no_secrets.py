@@ -750,7 +750,28 @@ def _find_yaml_sensitive_assignments(text: str) -> dict[int, str]:
                         findings[key_node.start_mark.line + 1] = key
                 stack.append(value_node)
         elif isinstance(node, SequenceNode):
-            stack.extend(reversed(node.value))
+            for child in reversed(node.value):
+                if isinstance(child, ScalarNode):
+                    # Some YAML inventories encode a credential as a scalar
+                    # sequence item (for example "- API_TOKEN=<value>") rather
+                    # than as a mapping. Parse only explicit credential
+                    # assignments in actual sequence nodes; prose block scalars
+                    # never enter this branch.
+                    sequence_entry = child.value.strip().strip('"').strip("'").strip()
+                    seed_assignment = TRON_SEED.search(sequence_entry)
+                    assignment = seed_assignment or ASSIGNMENT.search(sequence_entry)
+                    if assignment is not None:
+                        credential_name = assignment.group("key").strip()
+                        credential_value = assignment.group("value").strip().strip('"').strip("'").strip()
+                        if (
+                            YAML_CREDENTIAL_KEY.fullmatch(credential_name)
+                            and _yaml_value_is_sensitive(
+                                credential_name,
+                                ScalarNode("tag:yaml.org,2002:str", credential_value),
+                            )
+                        ):
+                            findings[child.start_mark.line + 1] = credential_name
+                stack.append(child)
     return findings
 
 
