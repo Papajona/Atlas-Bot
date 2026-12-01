@@ -639,6 +639,7 @@ def test_adaptive_and_live_executor_gates_use_effective_customer_identity_status
     [
         pytest.param(("email_confirmed_at", None), id="null-email-confirmed-at"),
         pytest.param(("email_verified", False), id="false-email-verified"),
+        pytest.param(None, id="missing-confirmation-claims"),
     ],
 )
 def test_customer_auth_rechecks_existing_profile_for_explicit_unconfirmed_jwt_claim(
@@ -665,13 +666,15 @@ def test_customer_auth_rechecks_existing_profile_for_explicit_unconfirmed_jwt_cl
     auth_calls = []
 
     async def claims_with_unconfirmed_email(_authorization, *, require_aal2=True):
-        claim_name, claim_value = confirmation_claim
-        return {
+        token_claims = {
             "sub": "existing-unconfirmed-customer",
             "email": "stored@example.test",
-            claim_name: claim_value,
             "user_metadata": {"full_name": "Existing Customer"},
         }
+        if confirmation_claim is not None:
+            claim_name, claim_value = confirmation_claim
+            token_claims[claim_name] = claim_value
+        return token_claims
 
     async def unconfirmed_auth_user(token):
         auth_calls.append(token)
