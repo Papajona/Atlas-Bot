@@ -269,6 +269,7 @@ class CustomerDataClient(
         if (orderType == "LIMIT") {
             payload.put("limit_price", parsedLimitPrice!!.stripTrailingZeros().toPlainString())
         }
+        ensurePaperAccountInitialized(accessToken)
         val result = requestPostJson("/api/customer/paper/orders", accessToken, payload)
         val body = result.body ?: throw IllegalStateException(
             result.error ?: "Paper order submission failed"
@@ -282,6 +283,25 @@ class CustomerDataClient(
             fillNote = body.optString("fill_note").takeIf { it.isNotBlank() && it != "null" },
             order = body.optJSONObject("order")?.let(::parsePaperOrder)
         )
+    }
+
+    /** Ensure injected/restored customer sessions have the same virtual account setup as in-screen sign-in. */
+    private fun ensurePaperAccountInitialized(accessToken: String) {
+        val result = requestPostJson(
+            "/api/customer/paper/account/initialize",
+            accessToken,
+            JSONObject()
+        )
+        val body = result.body ?: throw IllegalStateException(
+            result.error ?: "Paper account initialization failed"
+        )
+        if (!body.optBoolean("virtual_only", false)) {
+            throw IllegalStateException("Server did not confirm that the paper account is virtual-only")
+        }
+        val status = body.optString("status")
+        if (status !in setOf("INITIALIZED", "ALREADY_INITIALIZED")) {
+            throw IllegalStateException("Paper account initialization was not confirmed")
+        }
     }
 
     suspend fun advancePaperOrder(accessToken: String, clientOrderId: String): PaperOrderActionResult =
