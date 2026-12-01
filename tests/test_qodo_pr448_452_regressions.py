@@ -1299,7 +1299,7 @@ def test_customer_auth_reuses_persisted_email_when_optional_jwt_claim_is_absent(
         pytest.param(None, id="missing-confirmation-claims"),
     ],
 )
-def test_customer_auth_rechecks_existing_profile_when_jwt_explicitly_marks_unconfirmed(
+def test_customer_auth_requires_current_confirmation_when_claims_are_missing_or_negative(
     monkeypatch, confirmation_claim
 ):
     from fastapi import HTTPException
@@ -1329,7 +1329,7 @@ def test_customer_auth_rechecks_existing_profile_when_jwt_explicitly_marks_uncon
         token_claims = {
             "sub": "existing-unconfirmed-customer",
             "email": "stored@example.test",
-            "user_metadata": {},
+            "user_metadata": {"atlas_email_confirmed": True},
         }
         if confirmation_claim is not None:
             claim_name, claim_value = confirmation_claim
@@ -1418,3 +1418,76 @@ def test_customer_auth_fast_path_requires_explicitly_verified_jwt_email(monkeypa
     assert returned is profile
     assert claims["sub"] == "existing-confirmed-customer"
     assert auth_calls == []
+
+def test_customer_auth_uses_server_signed_app_metadata_confirmation_claim(monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+    from app import main
+
+    profile = SimpleNamespace(
+        id=907,
+        auth_user_id="server-confirmed-customer",
+        email="confirmed@example.test",
+        display_name="Confirmed Customer",
+        status="ACTIVE",
+        identity_review_required=False,
+    )
+
+    class Result:
+        def scalar_one_or_none(self):
+            return profile
+
+    class Database:
+        async def execute(self, _statement):
+            return Result()
+
+        async def flush(self):
+            return None
+
+    async def server_confirmed_claims(_authorization, *, require_aal2=True):
+        return {
+            "sub": "server-confirmed-customer",
+            "email": "confirmed@example.test",
+            "app_metadata": {"atlas_email_confirmed": True},
+            # User-editable metadata is deliberately not the trust source.
+            "user_metadata": {"atlas_email_confirmed": False},
+        }
+
+    async def unexpected_auth_lookup(_token):
+        raise AssertionError("server-signed confirmation must preserve the customer fast path")
+
+    async def no_legacy_conflict(_db, _uid, _email):
+        return False
+
+    async def ensure_subscription(_db, _profile):
+        return None
+
+    monkeypatch.setattr(main, "customer_claims", server_confirmed_claims)
+    monkeypatch.setattr(main, "_supabase_user", unexpected_auth_lookup)
+    monkeypatch.setattr(main, "_legacy_customer_email_conflict", no_legacy_conflict)
+    monkeypatch.setattr(main, "_ensure_customer_subscription", ensure_subscription)
+
+    returned, claims = asyncio.run(
+        main.get_customer(
+            "Bearer server-confirmed-token",
+            Database(),
+            require_aal2=False,
+        )
+    )
+
+    assert returned is profile
+    assert claims["app_metadata"]["atlas_email_confirmed"] is True
+
+
+def test_email_confirmation_claim_migration_uses_only_supabase_auth_state():
+    migration = (
+        ROOT / "supabase" / "migrations" /
+        "20261201000000_atlas_email_confirmation_claim.sql"
+    ).read_text(encoding="utf-8")
+
+    assert "ON auth.users" in migration
+    assert "NEW.email_confirmed_at IS NOT NULL" in migration
+    assert "NEW.raw_app_meta_data" in migration
+    assert "'{atlas_email_confirmed}'" in migration
+    assert "UPDATE auth.users" in migration
+    assert "raw_user_meta_data" not in migration
