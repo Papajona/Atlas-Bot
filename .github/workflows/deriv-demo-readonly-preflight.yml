@@ -1,0 +1,74 @@
+name: Deriv Demo Read-Only Preflight
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - scripts/check_deriv_demo_readonly.py
+      - .github/workflows/deriv-demo-readonly-preflight.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deriv-demo-readonly-preflight
+  cancel-in-progress: true
+
+jobs:
+  deriv-demo-readonly:
+    if: github.ref == 'refs/heads/main'
+    name: Verify existing Deriv credentials against demo account
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    env:
+      DERIV_LIVE_ENABLED: "false"
+    steps:
+      - name: Checkout exact workflow commit
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.13"
+
+      - name: Install hash-locked WebSocket client
+        shell: bash
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import os
+          from pathlib import Path
+
+          lines = Path("requirements.lock").read_text(encoding="utf-8").splitlines()
+          try:
+              start = next(i for i, line in enumerate(lines) if line.startswith("websockets==15.0.1 "))
+              end = lines.index("    # via", start)
+          except (StopIteration, ValueError) as exc:
+              raise SystemExit("Could not locate the pinned websockets entry in requirements.lock") from exc
+
+          if not lines[start].endswith("\\"):
+              raise SystemExit("The websockets lock entry is not a continued pinned requirement")
+          requirement = "\n".join(lines[start:end]).strip() + "\n"
+          if "--hash=sha256:" not in requirement:
+              raise SystemExit("The websockets lock entry contains no SHA-256 hashes")
+          lock_path = Path(os.environ["RUNNER_TEMP"]) / "deriv-requirements.lock"
+          lock_path.write_text(requirement, encoding="utf-8")
+          PY
+          python -m pip install --disable-pip-version-check --no-input --no-deps --require-hashes -r "${RUNNER_TEMP}/deriv-requirements.lock"
+
+      - name: Check preflight script syntax
+        run: python -m py_compile scripts/check_deriv_demo_readonly.py
+
+      - name: Authenticate read-only and check demo balance
+        env:
+          DERIV_APP_ID: ${{ secrets.DERIV_APP_ID }}
+          DERIV_API_TOKEN: ${{ secrets.DERIV_API_TOKEN }}
+          DERIV_LIVE_ENABLED: "false"
+        run: |
+          set -euo pipefail
+          python scripts/check_deriv_demo_readonly.py
