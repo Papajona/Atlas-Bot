@@ -4105,12 +4105,13 @@ async def get_customer(
         )
     )
     metadata = claims.get("user_metadata") if isinstance(claims.get("user_metadata"), dict) else {}
-    name = _customer_display_name(metadata)
+    name = _customer_display_name(metadata) or _customer_display_name(claims)
 
     # Prefer already-persisted encrypted PII when the verified JWT omits a
-    # field. A missing display name is not a reason to call Supabase Auth:
-    # users without name metadata would otherwise trigger an Auth request on
-    # every customer endpoint.
+    # field. If both JWT metadata and the stored profile lack a display name,
+    # the bounded Auth lookup below checks the authoritative user metadata and
+    # persists the result, while profiles that already have a name stay on the
+    # signed-claim fast path.
     if profile is not None:
         email = email or str(profile.email or "").strip().lower()[:320]
         name = name or str(profile.display_name or "").strip()[:160]
