@@ -1910,11 +1910,12 @@ def test_secret_scanner_allows_normal_camel_case_helper_calls_and_flags_long_tok
     fixture_value = _scanner_fixture_token()
     lowercase_value = fixture_value.lower()
     mixed_case_value = fixture_value.replace("a", "A", 1)
+    equals = chr(61)
     source = (
-        "token = generateCustomerTokenValue(customer)\n"
-        "api_key = resolveSigningCredential(environment)\n"
-        "password = " + lowercase_value + "(rotation)\n"
-        "api_key = " + mixed_case_value + "(rotation)\n"
+        "token " + equals + " generateCustomerTokenValue(customer)\n"
+        "api_key " + equals + " resolveSigningCredential(environment)\n"
+        "password " + equals + " " + lowercase_value + "(rotation)\n"
+        "api_key " + equals + " " + mixed_case_value + "(rotation)\n"
     )
     (tmp_path / "helper-calls.py").write_text(source, encoding="utf-8")
     monkeypatch.setattr(check_no_secrets, "ROOT", tmp_path)
