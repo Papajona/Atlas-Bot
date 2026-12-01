@@ -4035,6 +4035,7 @@ async def get_customer(
     )).scalar_one_or_none()
 
     email = str(claims.get("email") or "").strip().lower()[:320]
+    jwt_email_missing = not email
     # A JWT fast path is allowed only with positive signed confirmation
     # evidence. Missing optional claims are not proof of a confirmed address;
     # explicit negative claims always force a current Auth lookup.
@@ -4080,8 +4081,8 @@ async def get_customer(
 
     # Keyless Edge provisioning leaves encrypted PII empty. Verify Auth and
     # backfill the email when the existing profile has no encrypted email.
-    # Every Auth-backed identity lookup or email backfill requires a confirmed
-    # Auth email; active profiles with an already-persisted email avoid this call.
+    # Active profiles avoid the Auth round-trip only when the signed
+    # server-managed app_metadata claim proves the email is confirmed.
     needs_auth_identity = (
         jwt_email_unconfirmed
         or jwt_email_missing
