@@ -4059,9 +4059,15 @@ async def get_customer(
     # A JWT fast path is allowed only with positive signed confirmation
     # evidence. Missing optional claims are not proof of a confirmed address;
     # explicit negative claims always force a current Auth lookup.
+    token_app_metadata = claims.get("app_metadata")
+    token_app_metadata = (
+        token_app_metadata if isinstance(token_app_metadata, dict) else {}
+    )
+    atlas_email_confirmed = token_app_metadata.get("atlas_email_confirmed")
     jwt_email_unconfirmed = (
         not (
-            (
+            atlas_email_confirmed is True
+            or (
                 "email_confirmed_at" in claims
                 and bool(claims.get("email_confirmed_at"))
             )
@@ -4069,6 +4075,10 @@ async def get_customer(
         )
         or (
             (
+                "atlas_email_confirmed" in token_app_metadata
+                and atlas_email_confirmed is not True
+            )
+            or (
                 "email_confirmed_at" in claims
                 and not bool(claims.get("email_confirmed_at"))
             )
