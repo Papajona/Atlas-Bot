@@ -10,6 +10,7 @@ migration, using a live database upgrade as the authoritative migration operatio
 """
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 
 from alembic import context, op
@@ -29,6 +30,27 @@ _RELATIVE_TOLERANCE = Decimal("0.00001")
 def _close_enough(actual: Decimal, expected: Decimal) -> bool:
     tolerance = max(_AMOUNT_TOLERANCE, abs(expected) * _RELATIVE_TOLERANCE)
     return abs(actual - expected) <= tolerance
+
+
+def _as_utc_datetime(value) -> datetime | None:
+    """Normalize database datetime values before comparing lifecycle evidence."""
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        parsed = value
+    else:
+        raw = str(value).strip()
+        if not raw:
+            return None
+        if raw.endswith("Z"):
+            raw = raw[:-1] + "+00:00"
+        try:
+            parsed = datetime.fromisoformat(raw)
+        except (TypeError, ValueError, OverflowError):
+            return None
+    if parsed.tzinfo is None:
+        return parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc)
 
 
 def _reconcile_closing_order_fill_evidence(
@@ -189,6 +211,29 @@ def _legacy_closed_rows_are_one_lifecycle(
     if entry_quantity is None:
         return False
 
+    # A single surviving learning episode can describe the latest reuse of an
+    # entry order. Its time window and terminal closing order are independent
+    # evidence that every legacy CLOSED row belongs to that same lifecycle.
+    # Without these markers, combined quantities can accidentally use a close
+    # from an earlier position to replace an omitted zero-PnL close in the latest.
+    entry_at = _as_utc_datetime(episode.get("entry_at"))
+    exit_at = _as_utc_datetime(episode.get("exit_at"))
+    try:
+        episode_closing_trade_id = int(episode.get("closing_trade_id"))
+    except (TypeError, ValueError, OverflowError):
+        return False
+    if entry_at is None or exit_at is None or exit_at < entry_at:
+        return False
+    latest_allowed_row_time = exit_at + timedelta(minutes=5)
+    for row in rows:
+        row_created_at = _as_utc_datetime(row.get("created_at"))
+        if (
+            row_created_at is None
+            or row_created_at < entry_at
+            or row_created_at > latest_allowed_row_time
+        ):
+            return False
+
     closing_sequences: dict[int, int] = {}
     for row in rows:
         raw_id = row.get("closing_trade_id")
@@ -210,7 +255,11 @@ def _legacy_closed_rows_are_one_lifecycle(
         )
         if closing_id in source_trades
     ]
-    if len(ordered_orders) != len(closing_sequences):
+    if (
+        len(ordered_orders) != len(closing_sequences)
+        or not ordered_orders
+        or int(ordered_orders[-1].get("id") or 0) != episode_closing_trade_id
+    ):
         return False
 
     allocations = _allocate_lifecycle_closing_quantities(
@@ -678,7 +727,7 @@ def upgrade() -> None:
     outcome_query = sa.text("""
         SELECT id, trade_id, closing_trade_id, sequence,
                realized_pnl, fee, net_pnl, return_bps, net_return_bps,
-               closing_quantity, closing_notional, lifecycle_status
+               closing_quantity, closing_notional, lifecycle_status, created_at
         FROM strategy_outcomes
         WHERE trade_id = :trade_id
           AND lifecycle_status IN ('OPEN', 'CLOSED')
@@ -690,7 +739,8 @@ def upgrade() -> None:
         WHERE id IN :trade_ids
     """).bindparams(sa.bindparam("trade_ids", expanding=True))
     episode_lookup = sa.text("""
-        SELECT entry_trade_id, entry_quantity, status
+        SELECT entry_trade_id, entry_quantity, status,
+               entry_at, exit_at, closing_trade_id
         FROM trade_learning_episodes
         WHERE entry_trade_id IN :trade_ids
     """).bindparams(sa.bindparam("trade_ids", expanding=True))
