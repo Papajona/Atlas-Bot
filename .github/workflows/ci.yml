@@ -937,11 +937,10 @@ jobs:
               END IF;
           END
           $create_supabase_migration_probe_roles$;
-          -- Grant the control-plane actor ADMIN OPTION on this target role only
-          -- for the duration of the simulation. The temporary edge is removed
-          -- immediately after supabase_admin records the intended managed grant.
-          GRANT atlas_ledger_trigger_owner TO supabase_admin
-              WITH ADMIN OPTION, INHERIT FALSE, SET FALSE;
+          -- The disposable control-plane role is a superuser in this isolated
+          -- PostgreSQL fixture, so it grants the one intended membership directly.
+          -- Avoid a temporary ADMIN OPTION edge: downstream grants depend on it
+          -- and PostgreSQL correctly refuses to revoke that edge without CASCADE.
           SQL
           # Connect as the control-plane identity itself so PostgreSQL records
           # supabase_admin as the actual grantor, not as a caller-selected label.
@@ -958,10 +957,8 @@ jobs:
               WITH ADMIN OPTION, INHERIT FALSE, SET FALSE
               GRANTED BY supabase_admin;
           SQL
-          # Remove only the temporary bootstrap ADMIN OPTION. The independent
-          # postgres membership granted by supabase_admin must remain intact.
+          # Verify the exact membership after the direct control-plane grant.
           PGPASSWORD=test_password psql -X -v ON_ERROR_STOP=1 -h 127.0.0.1 -U atlas -d postgres <<'SQL'
-          REVOKE atlas_ledger_trigger_owner FROM supabase_admin GRANTED BY atlas;
           SELECT member_role.rolname AS member_role,
                  granted_role.rolname AS granted_role,
                  grantor_role.rolname AS grantor_role,
