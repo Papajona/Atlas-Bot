@@ -245,19 +245,29 @@ def test_revision_0061_recombines_legacy_blanket_closed_rows_when_episode_eviden
             "closing_trade_id": 11,
             "sequence": 1,
             "lifecycle_status": "CLOSED",
+            "created_at": "2026-01-01T09:30:00+00:00",
         },
         {
             "trade_id": 1,
             "closing_trade_id": 12,
             "sequence": 2,
             "lifecycle_status": "CLOSED",
+            "created_at": "2026-01-01T10:00:00+00:00",
         },
     ]
     source_trades = {
         11: {"id": 11, "filled_quantity": Decimal("0.4")},
         12: {"id": 12, "filled_quantity": Decimal("0.6")},
     }
-    episodes = {1: {"entry_quantity": Decimal("1.0"), "status": "COMPLETED"}}
+    episodes = {
+        1: {
+            "entry_quantity": Decimal("1.0"),
+            "status": "COMPLETED",
+            "entry_at": "2026-01-01T09:00:00+00:00",
+            "exit_at": "2026-01-01T10:00:00+00:00",
+            "closing_trade_id": 12,
+        }
+    }
 
     assert migration._legacy_closed_rows_are_one_lifecycle(
         rows, source_trades, episodes
@@ -281,19 +291,29 @@ def test_revision_0061_keeps_legacy_closed_rows_split_when_quantity_evidence_con
             "closing_trade_id": 11,
             "sequence": 1,
             "lifecycle_status": "CLOSED",
+            "created_at": "2026-01-01T09:30:00+00:00",
         },
         {
             "trade_id": 1,
             "closing_trade_id": 12,
             "sequence": 2,
             "lifecycle_status": "CLOSED",
+            "created_at": "2026-01-01T10:00:00+00:00",
         },
     ]
     source_trades = {
         11: {"id": 11, "filled_quantity": Decimal("0.4")},
         12: {"id": 12, "filled_quantity": Decimal("0.3")},
     }
-    episodes = {1: {"entry_quantity": Decimal("1.0"), "status": "COMPLETED"}}
+    episodes = {
+        1: {
+            "entry_quantity": Decimal("1.0"),
+            "status": "COMPLETED",
+            "entry_at": "2026-01-01T09:00:00+00:00",
+            "exit_at": "2026-01-01T10:00:00+00:00",
+            "closing_trade_id": 12,
+        }
+    }
 
     assert not migration._legacy_closed_rows_are_one_lifecycle(
         rows, source_trades, episodes
