@@ -41,12 +41,25 @@ def _load(path: Path):
     return module
 
 
-def _close(actual: Any, expected: Any) -> bool:
+def _finite_float(value: Any) -> float | None:
+    """Convert a numeric value without letting enormous labels crash evaluation."""
+    if isinstance(value, bool):
+        return None
     try:
-        left, right = float(actual), float(expected)
-        return math.isfinite(left) and math.isfinite(right) and abs(left - right) < 1e-9
+        converted = float(value)
     except (TypeError, ValueError, OverflowError):
-        return False
+        return None
+    return converted if math.isfinite(converted) else None
+
+
+def _close(actual: Any, expected: Any) -> bool:
+    left = _finite_float(actual)
+    right = _finite_float(expected)
+    return (
+        left is not None
+        and right is not None
+        and abs(left - right) < 1e-9
+    )
 
 
 def _validate_expected_labels(case_id: str, expected: dict[str, Any]) -> None:
@@ -78,8 +91,7 @@ def _validate_expected_labels(case_id: str, expected: dict[str, Any]) -> None:
             not isinstance(timeframes, list)
             or not 1 <= len(timeframes) <= 5
             or any(
-                not isinstance(item, str)
-                or re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,31}", item) is None
+                not isinstance(item, str) or item not in ALLOWED_TIMEFRAMES
                 for item in timeframes
             )
             or len(set(timeframes)) != len(timeframes)
@@ -97,11 +109,11 @@ def _validate_expected_labels(case_id: str, expected: dict[str, Any]) -> None:
         value = expected[field]
         if nullable and value is None:
             continue
+        numeric_value = _finite_float(value)
         if (
-            isinstance(value, bool)
-            or not isinstance(value, (int, float))
-            or not math.isfinite(float(value))
-            or not lower < float(value) <= upper
+            not isinstance(value, (int, float))
+            or numeric_value is None
+            or not lower < numeric_value <= upper
         ):
             raise ValueError(f"Case {case_id} has an invalid {field} label.")
 
