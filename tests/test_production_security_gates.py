@@ -934,3 +934,90 @@ def test_production_metrics_docs_and_body_limits_have_explicit_source_guards():
     assert 'if self.environment == "production" and self.docs_enabled:' in src
     assert 'if self.max_request_body_bytes < 0:' in src
     assert 'if self.environment in {"staging", "production"} and self.max_request_body_bytes == 0:' in src
+
+
+def test_research_trigger_functions_are_acl_isolated_from_runtime_and_api_roles():
+    archive = (
+        ROOT / "alembic" / "versions" / "0051_research_trial_archive.py"
+    ).read_text(encoding="utf-8")
+    integrity = (
+        ROOT / "alembic" / "versions" / "0059_research_integrity_controls.py"
+    ).read_text(encoding="utf-8")
+
+    assert "REVOKE EXECUTE ON FUNCTION public.atlas_research_trial_archive_immutable() FROM PUBLIC" in archive
+    assert "'atlas_api_runtime', 'atlas_audit_reader'" in archive
+
+    for function_name in (
+        "atlas_block_ledger_mutation()",
+        "atlas_ledger_journal_deferred_check()",
+        "atlas_validate_ledger_journal(integer)",
+        "atlas_research_trial_archive_immutable()",
+        "atlas_research_holdout_registry_immutable()",
+    ):
+        assert f"public.{function_name}" in integrity
+    assert "atlas_ledger_trigger_owner" in integrity
+    assert "NOLOGIN NOINHERIT BYPASSRLS" in integrity
+    assert "SECURITY DEFINER" in integrity
+    assert "SET search_path = pg_catalog, public, pg_temp" in integrity
+    assert "GRANT EXECUTE ON FUNCTION public.atlas_validate_ledger_journal(integer) TO atlas_ledger_trigger_owner" in integrity
+    assert "has_table_privilege(role_name, 'public.ledger_journals', 'INSERT')" in integrity
+    assert "has_table_privilege(role_name, 'public.ledger_journals', 'UPDATE')" in integrity
+    assert "has_schema_privilege(role_name, 'public', 'CREATE')" in integrity
+    assert "atlas_api_runtime" in integrity and "atlas_audit_reader" in integrity
+    assert "GRANT EXECUTE ON FUNCTION public.atlas_validate_ledger_journal(integer) TO atlas_api_runtime" not in integrity
+    assert "GRANT EXECUTE ON FUNCTION public.atlas_validate_ledger_journal(integer) TO atlas_audit_reader" not in integrity
+
+def test_ledger_trigger_owner_accepts_only_the_supabase_control_plane_membership():
+    integrity = (
+        ROOT / "alembic" / "versions" / "0059_research_integrity_controls.py"
+    ).read_text(encoding="utf-8")
+    legacy = (
+        ROOT / "alembic" / "versions" / "0041_runtime_schema_repairs.py"
+    ).read_text(encoding="utf-8")
+    workflow = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+
+    # The trigger owner may have exactly one Supabase-managed membership:
+    # postgres is the member, supabase_admin is the grantor, ADMIN is enabled,
+    # and both INHERIT and SET are disabled. Every other edge is rejected.
+    assert integrity.count("expected_membership_count integer;") == 1
+    assert integrity.count("member_role.rolname = 'postgres'") == 2
+    assert integrity.count("grantor_role.rolname = 'supabase_admin'") == 2
+    assert integrity.count("m.admin_option") == 2
+    assert integrity.count("to_jsonb(m) ? 'inherit_option'") == 2
+    assert integrity.count("to_jsonb(m) ? 'set_option'") == 2
+    assert integrity.count("membership_count <> expected_membership_count") == 2
+
+    # Downgrade must temporarily inherit only the existing owner privilege,
+    # hand the function back to the non-superuser postgres role, then revoke
+    # precisely the temporary grant without touching the Supabase grant.
+    assert "WITH INHERIT TRUE, SET TRUE" in legacy
+    assert "ALTER FUNCTION public.atlas_ledger_journal_deferred_check() OWNER TO %I" in legacy
+    assert legacy.count("REVOKE %I FROM %I GRANTED BY %I") == 2
+    # The stock PostgreSQL fixture must not fabricate Supabase's delegated
+    # grantor identity. The migration itself retains the exact grantor check;
+    # this restore fixture verifies that no synthetic role edges are introduced.
+    assert "verify_fixture_trigger_owner_membership" in workflow
+    assert "membership_count <> 0" in workflow
+    assert "GRANT atlas_ledger_trigger_owner TO postgres" not in workflow
+    assert "-U supabase_admin -d postgres" not in workflow
+    assert "grantor_role.rolname = 'supabase_admin'" in integrity
+    assert "COALESCE((to_jsonb(m)->>'inherit_option')::boolean, false) = false" in integrity
+    assert "COALESCE((to_jsonb(m)->>'set_option')::boolean, false) = false" in integrity
+    assert "GRANT atlas TO supabase_admin WITH ADMIN OPTION" not in workflow
+
+    # CI covers the no-owner/no-ACL restore hardening. Environment-specific
+    # non-superuser migration replay remains outside the stock PostgreSQL job.
+    assert "restore_internal_function_acl" in workflow
+    # Stock PostgreSQL cannot reproduce Supabase-managed grantor identity.
+    # Keep this workflow to restore/ACL smoke checks; the environment-specific
+    # migration ownership replay must run only in a suitable Supabase fixture.
+    restore_smoke = workflow[
+        workflow.index("- name: Disposable PostgreSQL backup and restore smoke test"):
+        workflow.index("- name: Python lint (strict)")
+    ]
+    assert "atlas_migration_probe" not in restore_smoke
+    assert "python -m alembic downgrade 0039_otp_and_customer_ownership_hardening" not in restore_smoke
+    assert "python -m alembic upgrade 0041_runtime_schema_repairs" not in restore_smoke
+    assert "verify_fixture_trigger_owner_membership" in workflow
+    assert "membership_count <> 0" in workflow
+    assert "grantor_role.rolname = 'supabase_admin'" in integrity
