@@ -4063,13 +4063,14 @@ async def get_customer(
         if isinstance(claims.get("user_metadata"), dict)
         else {}
     )
-    # Supabase access tokens on legacy projects may omit the optional
-    # confirmation claims. For an already-provisioned profile with a non-empty
-    # signed JWT email, that omission preserves the legacy fast path. Explicit
-    # negative signed claims force a current Auth lookup. User-editable metadata
-    # is never trusted; it cannot override a positive server-managed claim and,
-    # without one, also forces a current Auth lookup. A missing JWT email is
-    # handled separately below and cannot be masked by persisted profile PII.
+    # Supabase access tokens on legacy projects may omit optional confirmation
+    # claims. For an already-provisioned profile with a non-empty signed JWT
+    # email, that omission preserves the legacy fast path. Explicit negative
+    # signed claims force a current Auth lookup. User-editable user_metadata is
+    # deliberately excluded from this decision: it neither confirms nor
+    # invalidates an email and must not make legacy customer requests depend on
+    # Auth availability. A missing JWT email is handled separately below and
+    # cannot be masked by persisted profile PII.
     jwt_email_unconfirmed = (
         (
             "atlas_email_confirmed" in token_app_metadata
@@ -4082,10 +4083,6 @@ async def get_customer(
         or (
             "email_verified" in claims
             and claims.get("email_verified") is not True
-        )
-        or (
-            "atlas_email_confirmed" in metadata
-            and atlas_email_confirmed is not True
         )
     )
     name = str(metadata.get("full_name") or metadata.get("name") or "").strip()[:160]
