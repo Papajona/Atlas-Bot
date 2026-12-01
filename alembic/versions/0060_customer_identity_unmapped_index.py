@@ -79,26 +79,9 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    bind = op.get_bind()
-    schema = "public" if bind.dialect.name == "postgresql" else None
-    indexes = {
-        item["name"]
-        for item in sa.inspect(bind).get_indexes("customer_profiles", schema=schema)
-    }
-    if "ix_customer_profiles_unmapped_auth_user_id" in indexes:
-        op.drop_index(
-            "ix_customer_profiles_unmapped_auth_user_id",
-            table_name="customer_profiles",
-            schema=schema,
-        )
-
-    outcome_indexes = {
-        item["name"]
-        for item in sa.inspect(bind).get_indexes("strategy_outcomes", schema=schema)
-    }
-    if "ix_strategy_outcome_platform_closed_trade_time" in outcome_indexes:
-        op.drop_index(
-            "ix_strategy_outcome_platform_closed_trade_time",
-            table_name="strategy_outcomes",
-            schema=schema,
-        )
+    # These indexes are declared in the current ORM metadata and may predate this
+    # migration (for example, databases bootstrapped with Base.metadata.create_all).
+    # Upgrade is intentionally idempotent, so downgrade must not remove an index
+    # it may not own. Keeping these performance indexes is non-destructive and
+    # preserves the schema contract for any runtime still using this model.
+    return
