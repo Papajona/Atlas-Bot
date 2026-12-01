@@ -1399,9 +1399,11 @@ def test_existing_customer_profile_with_unconfirmed_auth_email_is_denied(monkeyp
 
 
 
-@pytest.mark.parametrize("jwt_email", ["stored@example.test", None])
-def test_existing_customer_jwt_without_confirmation_claim_rechecks_auth(monkeypatch, jwt_email):
-    from fastapi import HTTPException
+
+def test_existing_customer_jwt_with_email_and_no_optional_confirmation_claim_uses_legacy_fast_path(
+    monkeypatch,
+):
+    from app import main
 
     profile = SimpleNamespace(
         id=991,
@@ -1422,27 +1424,84 @@ def test_existing_customer_jwt_without_confirmation_claim_rechecks_auth(monkeypa
         async def flush(self):
             return None
 
-    async def claims(_authorization, *, require_aal2=True):
-        claims_payload = {
+    async def ordinary_claims(_authorization, *, require_aal2=True):
+        # Legacy Supabase tokens include the signed email but omit optional
+        # confirmation claims. Only existing persisted profiles use this path.
+        return {
             "sub": "existing-customer-ordinary-jwt",
+            "email": "stored@example.test",
             "user_metadata": {},
         }
-        if jwt_email is not None:
-            claims_payload["email"] = jwt_email
-        return claims_payload
+
+    async def unexpected_auth_lookup(_token):
+        raise AssertionError("legacy JWTs with a signed email must not recheck Auth per request")
+
+    async def ensure_subscription(_db, _profile):
+        return None
+
+    monkeypatch.setattr(main, "customer_claims", ordinary_claims)
+    monkeypatch.setattr(main, "_supabase_user", unexpected_auth_lookup)
+    monkeypatch.setattr(main, "_ensure_customer_subscription", ensure_subscription)
+
+    returned, claims = asyncio.run(
+        main.get_customer("Bearer token", Database(), require_aal2=False)
+    )
+
+    assert returned is profile
+    assert claims["email"] == "stored@example.test"
+    assert returned.status == "ACTIVE"
+
+
+@pytest.mark.parametrize(
+    "confirmation_claim",
+    [
+        pytest.param(("app_metadata", {"atlas_email_confirmed": False}), id="false-server-claim"),
+        pytest.param(("user_metadata", {"atlas_email_confirmed": True}), id="user-metadata-spoof"),
+    ],
+)
+def test_customer_auth_rechecks_existing_profile_for_untrusted_confirmation_metadata(
+    monkeypatch, confirmation_claim
+):
+    from fastapi import HTTPException
+    from app import main
+
+    profile = SimpleNamespace(
+        id=993,
+        auth_user_id="existing-customer-untrusted-confirmation",
+        email="stored@example.test",
+        display_name="Existing Customer",
+        status="ACTIVE",
+    )
+
+    class Result:
+        def scalar_one_or_none(self):
+            return profile
+
+    class Database:
+        async def execute(self, _statement):
+            return Result()
 
     auth_calls = []
+
+    async def claims_with_untrusted_metadata(_authorization, *, require_aal2=True):
+        claim_name, claim_value = confirmation_claim
+        return {
+            "sub": "existing-customer-untrusted-confirmation",
+            "email": "stored@example.test",
+            "user_metadata": {},
+            claim_name: claim_value,
+        }
 
     async def unconfirmed_auth_user(token):
         auth_calls.append(token)
         return {
-            "id": "existing-customer-ordinary-jwt",
+            "id": "existing-customer-untrusted-confirmation",
             "email": "stored@example.test",
             "email_confirmed_at": None,
             "user_metadata": {},
         }
 
-    monkeypatch.setattr(main, "customer_claims", claims)
+    monkeypatch.setattr(main, "customer_claims", claims_with_untrusted_metadata)
     monkeypatch.setattr(main, "_supabase_user", unconfirmed_auth_user)
 
     with pytest.raises(HTTPException) as raised:
@@ -1451,6 +1510,7 @@ def test_existing_customer_jwt_without_confirmation_claim_rechecks_auth(monkeypa
     assert raised.value.status_code == 403
     assert raised.value.detail == "A confirmed email address is required"
     assert auth_calls == ["token"]
+
 
 def test_customer_auth_uses_server_signed_app_metadata_confirmation_claim(monkeypatch):
     import asyncio
