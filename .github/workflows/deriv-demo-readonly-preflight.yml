@@ -18,6 +18,7 @@ concurrency:
 
 jobs:
   deriv-demo-readonly:
+    if: github.ref == 'refs/heads/main'
     name: Verify existing Deriv credentials against demo account
     runs-on: ubuntu-24.04
     timeout-minutes: 3
