@@ -47,22 +47,31 @@ def _reconcile_closing_order_fill_evidence(
     )
 
 
+def _finite_decimal(value) -> Decimal:
+    """Return finite historical numeric evidence; treat invalid values as unavailable."""
+    try:
+        number = Decimal(str(value if value is not None else 0))
+    except (ArithmeticError, TypeError, ValueError):
+        return Decimal("0")
+    return number if number.is_finite() else Decimal("0")
+
+
 def _reconstruct_notional(row) -> Decimal:
     """Use exact stored notional, then net and gross ratio evidence in that order."""
-    current = Decimal(str(row["closing_notional"] or 0))
+    current = _finite_decimal(row["closing_notional"])
     if current > 0:
         return current
-    net_bps = Decimal(str(row["net_return_bps"] or 0))
-    net_pnl = Decimal(str(row["net_pnl"] or 0))
+    net_bps = _finite_decimal(row["net_return_bps"])
+    net_pnl = _finite_decimal(row["net_pnl"])
     if net_bps != 0:
         recovered = abs(net_pnl * Decimal("10000") / net_bps)
-        if recovered > 0:
+        if recovered.is_finite() and recovered > 0:
             return recovered
-    gross_bps = Decimal(str(row["return_bps"] or 0))
-    gross_pnl = Decimal(str(row["realized_pnl"] or 0))
+    gross_bps = _finite_decimal(row["return_bps"])
+    gross_pnl = _finite_decimal(row["realized_pnl"])
     if gross_bps != 0:
         recovered = abs(gross_pnl * Decimal("10000") / gross_bps)
-        if recovered > 0:
+        if recovered.is_finite() and recovered > 0:
             return recovered
     return Decimal("0")
 
@@ -150,6 +159,93 @@ def _split_outcome_lifecycles(rows: list[dict]) -> list[list[dict]]:
     if current:
         lifecycles.append(current)
     return lifecycles
+
+
+def _legacy_closed_rows_are_one_lifecycle(
+    rows: list[dict],
+    source_trades: dict[int, dict],
+    episodes: dict[int, dict],
+) -> bool:
+    """Recognize revision-0047's blanket CLOSED marker using actual fill/episode evidence.
+
+    Collapse the rows only when the completed entry episode is fully consumed by
+    its closing orders. If the order totals imply a reused entry lifecycle, or
+    reversal fills lack a corresponding opening episode, keep the original
+    terminal boundaries and let the migration fail closed on incomplete evidence.
+    """
+    if len(rows) < 2 or any(
+        str(row.get("lifecycle_status") or "").upper() != "CLOSED"
+        for row in rows
+    ):
+        return False
+    try:
+        entry_trade_id = int(rows[0]["trade_id"])
+        episode = episodes.get(entry_trade_id)
+        entry_quantity = _episode_position_quantity(
+            episode, lifecycle_closed=True
+        )
+    except (KeyError, TypeError, ValueError, ArithmeticError):
+        return False
+    if entry_quantity is None:
+        return False
+
+    closing_sequences: dict[int, int] = {}
+    for row in rows:
+        raw_id = row.get("closing_trade_id")
+        if raw_id is None:
+            return False
+        try:
+            closing_id = int(raw_id)
+            sequence = int(row.get("sequence") or 0)
+        except (TypeError, ValueError, OverflowError):
+            return False
+        closing_sequences[closing_id] = min(
+            sequence, closing_sequences.get(closing_id, sequence)
+        )
+    ordered_orders = [
+        source_trades[closing_id]
+        for closing_id in sorted(
+            closing_sequences,
+            key=lambda value: (closing_sequences[value], value),
+        )
+        if closing_id in source_trades
+    ]
+    if len(ordered_orders) != len(closing_sequences):
+        return False
+
+    allocations = _allocate_lifecycle_closing_quantities(
+        ordered_orders, episode, lifecycle_closed=True
+    )
+    if allocations is None:
+        return False
+    allocated_total = sum(allocations.values(), Decimal("0"))
+    if abs(allocated_total - entry_quantity) > _AMOUNT_TOLERANCE:
+        return False
+
+    # A reversal order may close the old lifecycle and open an opposite one.
+    # Count its excess fills as belonging to this lifecycle only when a matching
+    # learning episode proves that the reversal leg was actually opened.
+    for order in ordered_orders:
+        try:
+            order_id = int(order["id"])
+            filled = Decimal(str(order.get("filled_quantity") or 0))
+            allocated = allocations[order_id]
+        except (KeyError, TypeError, ValueError, ArithmeticError):
+            return False
+        excess = filled - allocated
+        if not excess.is_finite() or excess < -_AMOUNT_TOLERANCE:
+            return False
+        if excess > _AMOUNT_TOLERANCE:
+            reversal_episode = episodes.get(order_id)
+            reversal_quantity = _episode_position_quantity(
+                reversal_episode, lifecycle_closed=False
+            )
+            if (
+                reversal_quantity is None
+                or reversal_quantity + _AMOUNT_TOLERANCE < excess
+            ):
+                return False
+    return True
 
 
 def _episode_entry_quantity(
@@ -441,6 +537,13 @@ def upgrade() -> None:
                     existing_nullable=False,
                     nullable=True,
                 )
+            if "return_bps" in outcome_columns:
+                batch_op.alter_column(
+                    "return_bps",
+                    existing_type=sa.Float(),
+                    existing_nullable=False,
+                    nullable=True,
+                )
             if "net_return_bps" in outcome_columns:
                 batch_op.alter_column(
                     "net_return_bps",
@@ -454,6 +557,14 @@ def upgrade() -> None:
                 "strategy_outcomes",
                 "net_pnl",
                 existing_type=sa.Numeric(38, 18),
+                existing_nullable=False,
+                nullable=True,
+            )
+        if "return_bps" in outcome_columns:
+            op.alter_column(
+                "strategy_outcomes",
+                "return_bps",
+                existing_type=sa.Float(),
                 existing_nullable=False,
                 nullable=True,
             )
@@ -542,6 +653,17 @@ def upgrade() -> None:
         WHERE id = :id
     """)
 
+    def _execute_outcome_update(values: dict[str, object]) -> None:
+        # SQLAlchemy's untyped text binds pass Decimal directly to sqlite3,
+        # which rejects it. SQLite is used only for migration tests/local
+        # validation; preserve Decimal values unchanged on PostgreSQL.
+        if bind.dialect.name == "sqlite":
+            values = {
+                key: float(value) if isinstance(value, Decimal) else value
+                for key, value in values.items()
+            }
+        bind.execute(update_outcome, values)
+
     # Keyset through a bounded number of distinct entry-trade IDs. Each entry's
     # fills stay together for aggregation; no whole-table history is held in RAM.
     last_trade_id = 0
@@ -612,6 +734,37 @@ def upgrade() -> None:
 
             lifecycle_groups = _split_outcome_lifecycles(rows)
             reused_entry_order = len(lifecycle_groups) > 1
+            if reused_entry_order and all(
+                str(row.get("lifecycle_status") or "").upper() == "CLOSED"
+                for row in rows
+            ):
+                # Revision 0047 marked every row from a completed episode CLOSED.
+                # Rebuild the original close boundary only when order-fill and
+                # episode quantities prove these rows consumed one position.
+                early_closing_ids = {
+                    int(row["closing_trade_id"])
+                    for row in rows
+                    if row.get("closing_trade_id") is not None
+                }
+                early_trade_ids = sorted({entry_trade_id, *early_closing_ids})
+                early_source_trades = {
+                    int(row["id"]): dict(row)
+                    for row in bind.execute(
+                        trade_lookup, {"trade_ids": early_trade_ids}
+                    ).mappings().all()
+                }
+                early_episode_rows = bind.execute(
+                    episode_lookup, {"trade_ids": early_trade_ids}
+                ).mappings().all()
+                early_episodes = {
+                    int(row["entry_trade_id"]): dict(row)
+                    for row in early_episode_rows
+                }
+                if _legacy_closed_rows_are_one_lifecycle(
+                    rows, early_source_trades, early_episodes
+                ):
+                    lifecycle_groups = [rows]
+                    reused_entry_order = False
             for lifecycle_rows in lifecycle_groups:
                 if not lifecycle_rows:
                     continue
@@ -815,7 +968,7 @@ def upgrade() -> None:
                             row["net_return_bps"],
                             fee_basis_complete=fee_basis_complete,
                         )
-                        bind.execute(update_outcome, {
+                        _execute_outcome_update({
                             "id": row_id,
                             "closing_quantity": row_quantities.get(row_id, Decimal("0")) if complete else Decimal("0"),
                             "closing_notional": row_notionals.get(row_id, Decimal("0")) if complete else Decimal("0"),
@@ -840,11 +993,11 @@ def upgrade() -> None:
                 valid_quantity = total_quantity if total_quantity > 0 else Decimal("0")
                 gross_return_bps = (
                     float(total_realized / total_notional * Decimal("10000"))
-                    if valid_notional > 0 else 0.0
+                    if valid_notional > 0 else None
                 )
                 net_return_bps = (
                     float(total_net / total_notional * Decimal("10000"))
-                    if valid_notional > 0 and fee_basis_complete else 0.0
+                    if valid_notional > 0 and fee_basis_complete else None
                 )
                 for row in rows[:-1]:
                     row_net_pnl, row_net_return_bps = _verified_net_values(
@@ -852,7 +1005,7 @@ def upgrade() -> None:
                         row["net_return_bps"],
                         fee_basis_complete=fee_basis_complete,
                     )
-                    bind.execute(update_outcome, {
+                    _execute_outcome_update({
                         "id": int(row["id"]),
                         "closing_quantity": row_quantities.get(int(row["id"]), Decimal("0")) if complete else Decimal("0"),
                         "closing_notional": row_notionals.get(int(row["id"]), Decimal("0")) if complete else Decimal("0"),
@@ -869,7 +1022,7 @@ def upgrade() -> None:
                     net_return_bps,
                     fee_basis_complete=fee_basis_complete,
                 )
-                bind.execute(update_outcome, {
+                _execute_outcome_update({
                     "id": int(final["id"]),
                     "closing_quantity": valid_quantity,
                     "closing_notional": valid_notional,
@@ -888,14 +1041,37 @@ def upgrade() -> None:
     
     # Server defaults are used only to make existing rows valid while adding
     # NOT NULL fields; the ORM owns defaults after the migration completes.
+    # SQLite has no ALTER COLUMN DROP DEFAULT syntax, so use Alembic's batch
+    # table-rebuild strategy there. PostgreSQL keeps the direct, metadata-only
+    # ALTER COLUMN operations.
     if bind.dialect.name == "sqlite":
         with op.batch_alter_table("strategy_outcomes") as batch_op:
-            batch_op.alter_column("closing_quantity", existing_type=sa.Numeric(38, 18), existing_nullable=False, server_default=None)
-            batch_op.alter_column("closing_notional", existing_type=sa.Numeric(38, 18), existing_nullable=False, server_default=None)
-            batch_op.alter_column("fee_basis_complete", existing_type=sa.Boolean(), existing_nullable=False, server_default=None)
+            batch_op.alter_column(
+                "closing_quantity",
+                existing_type=financial_type,
+                server_default=None,
+            )
+            batch_op.alter_column(
+                "closing_notional",
+                existing_type=financial_type,
+                server_default=None,
+            )
+            batch_op.alter_column(
+                "fee_basis_complete",
+                existing_type=sa.Boolean(),
+                server_default=None,
+            )
         with op.batch_alter_table("positions") as batch_op:
-            batch_op.alter_column("entry_fee", existing_type=sa.Numeric(38, 18), existing_nullable=False, server_default=None)
-            batch_op.alter_column("entry_fee_basis_known", existing_type=sa.Boolean(), existing_nullable=False, server_default=None)
+            batch_op.alter_column(
+                "entry_fee",
+                existing_type=financial_type,
+                server_default=None,
+            )
+            batch_op.alter_column(
+                "entry_fee_basis_known",
+                existing_type=sa.Boolean(),
+                server_default=None,
+            )
     else:
         op.alter_column("strategy_outcomes", "closing_quantity", server_default=None)
         op.alter_column("strategy_outcomes", "closing_notional", server_default=None)
@@ -932,6 +1108,17 @@ def upgrade() -> None:
             entry_fee_basis_known = :known
         WHERE id = :id
     """)
+
+    def _execute_position_update(values: dict[str, object]) -> None:
+        # Match the outcome-update compatibility path: sqlite3 cannot bind
+        # Decimal values through untyped text() parameters. Keep exact Decimal
+        # arithmetic and bind types unchanged for PostgreSQL.
+        if bind.dialect.name == "sqlite":
+            values = {
+                key: float(value) if isinstance(value, Decimal) else value
+                for key, value in values.items()
+            }
+        bind.execute(update_position, values)
     last_position_id = 0
     while True:
         position_rows = [
@@ -964,7 +1151,7 @@ def upgrade() -> None:
                 entry_trades.get(entry_id), remaining_quantity, closed_quantity
             )
             known = remaining_fee is not None
-            bind.execute(update_position, {
+            _execute_position_update({
                 "id": int(position["id"]),
                 "entry_fee": remaining_fee if known else Decimal("0"),
                 "known": known,
