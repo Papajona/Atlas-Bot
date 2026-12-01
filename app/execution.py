@@ -4250,6 +4250,89 @@ async def _order_with_verified_trade_history_fee(
         cursor = next_cursor
     return order
 
+async def _fetch_oanda_order_fee_history_or_none(
+    broker,
+    order_id: str,
+    symbol: str,
+    stored_filled_quantity: Any,
+    *,
+    trade_id: int | None = None,
+) -> list[dict[str, Any]] | None:
+    """Fetch authoritative OANDA fee evidence without blocking normal order updates."""
+    try:
+        history = await asyncio.to_thread(
+            broker.fetch_order_fee_history,
+            order_id,
+            symbol,
+            stored_filled_quantity,
+        )
+        return history if isinstance(history, list) else None
+    except Exception:
+        logging.getLogger(__name__).warning(
+            "oanda_fee_history_lookup_failed trade_id=%s order_id=%s",
+            trade_id,
+            order_id,
+            exc_info=True,
+        )
+        return None
+
+
+def _merge_verified_oanda_fee_history(
+    order: dict[str, Any],
+    history: list[dict[str, Any]] | None,
+    *,
+    expected_order_id: str,
+    stored_filled_quantity: Any,
+    symbol: str,
+) -> dict[str, Any] | None:
+    """Apply exact OANDA fill quantity/price only when transaction evidence agrees."""
+    if not isinstance(history, list) or not history:
+        return None
+    try:
+        total_quantity = Decimal("0")
+        total_notional = Decimal("0")
+        for fill in history:
+            amount = Decimal(str(fill.get("amount")))
+            price = Decimal(str(fill.get("price")))
+            if not amount.is_finite() or amount <= 0 or not price.is_finite() or price <= 0:
+                return None
+            total_quantity += amount
+            total_notional += amount * price
+        if total_quantity <= 0:
+            return None
+        weighted_price = total_notional / total_quantity
+    except (AttributeError, TypeError, ValueError, ArithmeticError):
+        return None
+
+    # If order-detail explicitly included a quantity, the transaction must agree.
+    # A fillingTransactionID must not silently override a conflicting quantity.
+    if bool(order.get("_atlas_filled_quantity_reported")):
+        try:
+            reported_quantity = Decimal(str(order.get("filled")))
+        except (TypeError, ValueError, ArithmeticError):
+            return None
+        if (
+            not reported_quantity.is_finite()
+            or abs(reported_quantity - total_quantity) > Decimal("0.000000001")
+        ):
+            return None
+
+    enriched = _merge_authoritative_trade_history_fee(
+        order,
+        history,
+        expected_order_id=expected_order_id,
+        stored_filled_quantity=stored_filled_quantity,
+        symbol=symbol,
+    )
+    if enriched is None:
+        return None
+    if not bool(order.get("_atlas_filled_quantity_reported")):
+        enriched["filled"] = float(total_quantity)
+        enriched["average"] = float(weighted_price)
+        enriched["price"] = float(weighted_price)
+    return enriched
+
+
 async def _apply_broker_snapshot(
     db,
     trade: Trade,
@@ -4736,17 +4819,37 @@ async def reconcile(exchange: str, symbol: str | None = None) -> dict[str, Any]:
                 results.append({"trade_id": trade_id, "resolved": False})
                 continue
             verified_trade_history_fee = False
-            if fee_pending and not is_oanda:
-                original_order = order
-                order = await _order_with_verified_trade_history_fee(
-                    trade_broker,
-                    order,
-                    symbol=trade_symbol,
-                    expected_order_id=str(broker_order_id or order.get("id") or ""),
-                    stored_filled_quantity=stored_filled,
-                    created_at=trade_created_at,
-                )
-                verified_trade_history_fee = order is not original_order
+            if fee_pending:
+                expected_fee_order_id = str(broker_order_id or order.get("id") or "")
+                if is_oanda:
+                    history = await _fetch_oanda_order_fee_history_or_none(
+                        broker,
+                        expected_fee_order_id,
+                        trade_symbol,
+                        stored_filled,
+                        trade_id=trade_id,
+                    )
+                    verified_order = _merge_verified_oanda_fee_history(
+                        order,
+                        history,
+                        expected_order_id=expected_fee_order_id,
+                        stored_filled_quantity=stored_filled,
+                        symbol=trade_symbol,
+                    )
+                    if verified_order is not None:
+                        order = verified_order
+                        verified_trade_history_fee = True
+                else:
+                    original_order = order
+                    order = await _order_with_verified_trade_history_fee(
+                        trade_broker,
+                        order,
+                        symbol=trade_symbol,
+                        expected_order_id=expected_fee_order_id,
+                        stored_filled_quantity=stored_filled,
+                        created_at=trade_created_at,
+                    )
+                    verified_trade_history_fee = order is not original_order
             async with SessionLocal() as db:
                 t = await db.get(Trade, trade_id, with_for_update=True)
                 if not t:
