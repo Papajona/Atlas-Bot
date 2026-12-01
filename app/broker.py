@@ -194,7 +194,9 @@ class Broker:
         with self._read_lock:
             client = self._c()
             if not client.has.get("fetchMyTrades"):
-                return []
+                raise RuntimeError(
+                    f"{self.config.exchange_id} adapter does not support personal trade history"
+                )
             return client.fetch_my_trades(symbol, since, limit, params or {})
 
     def fetch_balance(self) -> dict[str, Any]:
