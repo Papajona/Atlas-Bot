@@ -1289,7 +1289,16 @@ def test_customer_auth_reuses_persisted_email_when_optional_jwt_claim_is_absent(
 
 
 
-def test_customer_auth_rechecks_existing_profile_when_jwt_explicitly_marks_unconfirmed(monkeypatch):
+@pytest.mark.parametrize(
+    "confirmation_claim",
+    [
+        pytest.param(("email_confirmed_at", None), id="null-email-confirmed-at"),
+        pytest.param(("email_verified", False), id="false-email-verified"),
+    ],
+)
+def test_customer_auth_rechecks_existing_profile_when_jwt_explicitly_marks_unconfirmed(
+    monkeypatch, confirmation_claim
+):
     from fastapi import HTTPException
 
     profile = SimpleNamespace(
@@ -1314,10 +1323,11 @@ def test_customer_auth_rechecks_existing_profile_when_jwt_explicitly_marks_uncon
     auth_calls = []
 
     async def claims_without_confirmation(_authorization, *, require_aal2=True):
+        claim_name, claim_value = confirmation_claim
         return {
             "sub": "existing-unconfirmed-customer",
             "email": "stored@example.test",
-            "email_confirmed_at": None,
+            claim_name: claim_value,
             "user_metadata": {},
         }
 
