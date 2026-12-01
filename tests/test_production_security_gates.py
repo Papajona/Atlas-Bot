@@ -1005,8 +1005,8 @@ def test_ledger_trigger_owner_accepts_only_the_supabase_control_plane_membership
     assert "COALESCE((to_jsonb(m)->>'set_option')::boolean, false) = false" in integrity
     assert "GRANT atlas TO supabase_admin WITH ADMIN OPTION" not in workflow
 
-    # CI covers the no-owner/no-ACL restore hardening and a non-superuser
-    # downgrade through 0040 followed by replay through 0041.
+    # CI covers the no-owner/no-ACL restore hardening. Environment-specific
+    # non-superuser migration replay remains outside the stock PostgreSQL job.
     assert "restore_internal_function_acl" in workflow
     # Stock PostgreSQL cannot reproduce Supabase-managed grantor identity.
     # Keep this workflow to restore/ACL smoke checks; the environment-specific
