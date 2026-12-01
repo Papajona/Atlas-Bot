@@ -999,7 +999,7 @@ def test_ledger_trigger_owner_accepts_only_the_supabase_control_plane_membership
     assert "PGPASSWORD=test_password psql -X -v ON_ERROR_STOP=1 -h 127.0.0.1 -U supabase_admin -d postgres" in workflow
     assert "GRANT atlas_ledger_trigger_owner TO postgres" in workflow
     assert "WITH ADMIN OPTION, INHERIT FALSE, SET FALSE" in workflow
-    assert "GRANTED BY supabase_admin" in workflow
+    assert "GRANTED BY supabase_admin" not in workflow
     assert "GRANT atlas_ledger_trigger_owner TO supabase_admin" not in workflow
     assert "REVOKE atlas_ledger_trigger_owner FROM supabase_admin" not in workflow
     assert "verify_supabase_trigger_owner_membership" in workflow
