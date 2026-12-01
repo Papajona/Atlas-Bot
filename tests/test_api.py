@@ -232,3 +232,58 @@ def test_active_profile_with_positive_server_confirmation_claim_keeps_auth_fast_
 
     assert returned_profile is profile
     assert claims["app_metadata"]["atlas_email_confirmed"] is True
+
+
+def test_existing_profile_without_display_name_backfills_from_verified_auth_metadata(monkeypatch):
+    auth_id = "11111111-2222-4333-8444-555555555555"
+    profile = SimpleNamespace(
+        auth_user_id=auth_id,
+        email="existing@example.test",
+        display_name="",
+        status="ACTIVE",
+    )
+    db = _CustomerIdentityDatabase(profile)
+    auth_calls = []
+    identity_checks = []
+
+    async def confirmed_claims(_authorization, *, require_aal2=True):
+        return {
+            "sub": auth_id,
+            "email": "existing@example.test",
+            "app_metadata": {"atlas_email_confirmed": True},
+            "user_metadata": {},
+        }
+
+    async def auth_user(token):
+        auth_calls.append(token)
+        return {
+            "id": auth_id,
+            "email": "existing@example.test",
+            "email_confirmed_at": "2026-12-01T00:00:00Z",
+            "user_metadata": {
+                "given_name": "Atlas",
+                "family_name": "Customer",
+            },
+        }
+
+    async def no_legacy_email_conflict(_db, uid, email):
+        identity_checks.append((uid, email))
+        return False
+
+    async def ensure_subscription(_db, _profile):
+        return None
+
+    monkeypatch.setattr(main_module, "customer_claims", confirmed_claims)
+    monkeypatch.setattr(main_module, "_supabase_user", auth_user)
+    monkeypatch.setattr(main_module, "_bearer_token", lambda _authorization: "test-token")
+    monkeypatch.setattr(main_module, "_legacy_customer_email_conflict", no_legacy_email_conflict)
+    monkeypatch.setattr(main_module, "_ensure_customer_subscription", ensure_subscription)
+
+    returned_profile, _claims = asyncio.run(
+        main_module.get_customer("Bearer test-token", db)
+    )
+
+    assert returned_profile is profile
+    assert returned_profile.display_name == "Atlas Customer"
+    assert auth_calls == ["test-token"]
+    assert identity_checks == [(auth_id, "existing@example.test")]
