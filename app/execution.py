@@ -24,7 +24,7 @@ from .paper_execution_model import (
     configured_paper_execution_settings,
     estimate_paper_fill,
 )
-from .db import (SessionLocal, OandaReconciliationState, AppState, TradingAccount, Trade, Position, CustomerBinanceAccount, StrategyOutcome, TradeLearningEpisode, OrderCommand,
+from .db import (SessionLocal, OandaReconciliationState, AppState, TradingAccount, Trade, Position, CustomerBinanceAccount, StrategyOutcome, TradeLearningEpisode, OrderCommand, Incident,
                   PaperOrderState, PaperBarState, PaperFillEvent, LiveExecutionLease, utcnow)
 from .trading_core import PROFILES
 from .customer_funds import get_or_create_ledger, reserve_trading, release_trading, sync_wallet_from_ledger, settle_realized_pnl, settle_trading_fee, customer_balance
@@ -33,7 +33,7 @@ from .incidents import open_incident
 from .research_validation import edge_decay_check
 from .ids import make_signal_id, client_order_id
 from .audit_chain import record_audit
-from .live_fees import extract_order_fee_quote_decimal, ESTIMATED
+from .live_fees import extract_order_fee_quote_decimal, fee_quality_is_verified, UNVERIFIED
 from .customer_funds import record_ledger_incident
 from .distributed import acquire_lock, release_lock
 
@@ -54,6 +54,128 @@ async def audit(event: str, detail: dict, actor_id: str = "system") -> None:
     except Exception:  # noqa: BLE001 - audit sink failure must not turn a fill into an ambiguous error
         import logging
         logging.getLogger(__name__).warning("audit_write_failed event=%s", event, exc_info=True)
+
+
+def _aggregate_completed_strategy_outcomes(outcomes):
+    """Collapse partial closing fills into one complete, weighted trade outcome."""
+    rows = sorted(list(outcomes), key=lambda item: (int(item.sequence or 0), int(item.id or 0)))
+    if not rows:
+        return None
+
+    final = rows[-1]
+    # The final CLOSED row becomes the aggregate summary, so preserve its
+    # pre-aggregation per-fill evidence in metadata. Fee reconciliation later
+    # needs to update either the last fill or an earlier partial fill without
+    # confusing the fill allocation with whole-trade totals.
+    for row in rows:
+        try:
+            fill_metadata = json.loads(row.metadata_json or "{}")
+        except (TypeError, ValueError):
+            fill_metadata = {}
+        if not isinstance(fill_metadata, dict):
+            fill_metadata = {}
+        fill_metadata.setdefault("fill_realized_pnl", str(row.realized_pnl or 0))
+        fill_metadata.setdefault("fill_fee_basis_complete", bool(
+            getattr(row, "fee_basis_complete", False)
+        ))
+        row.metadata_json = json.dumps(fill_metadata, default=str)
+
+    total_notional = sum(
+        (Decimal(str(row.closing_notional or 0)) for row in rows),
+        Decimal("0"),
+    )
+    total_quantity = sum(
+        (Decimal(str(getattr(row, "closing_quantity", 0) or 0)) for row in rows),
+        Decimal("0"),
+    )
+    total_net_pnl = sum(
+        (Decimal(str(row.net_pnl or 0)) for row in rows),
+        Decimal("0"),
+    )
+    total_realized_pnl = sum(
+        (Decimal(str(row.realized_pnl or 0)) for row in rows),
+        Decimal("0"),
+    )
+    total_fee = sum(
+        (Decimal(str(row.fee or 0)) for row in rows),
+        Decimal("0"),
+    )
+    # A missing fill notional makes the total return unknowable. Keep the
+    # completed trade for audit, but exclude it from return-ratio samples.
+    notional_complete = all(
+        (
+            (notional := Decimal(str(row.closing_notional or 0))).is_finite()
+            and notional > 0
+            and (quantity := Decimal(str(getattr(row, "closing_quantity", 0) or 0))).is_finite()
+            and quantity > 0
+        )
+        for row in rows
+    )
+    # Preserve the final row actual fill quantity: fee reconciliation uses
+    # each row closing_quantity to prove it reconciles to the broker order.
+    # Store whole-trade values separately for risk consumers.
+    if notional_complete and total_notional > 0 and total_quantity > 0:
+        final.closing_notional = total_notional
+        final.net_return_bps = (
+            float(total_net_pnl / total_notional * Decimal("10000"))
+            if all(bool(getattr(row, "fee_basis_complete", False)) for row in rows)
+            else None
+        )
+        final.return_bps = float(total_realized_pnl / total_notional * Decimal("10000"))
+    else:
+        final.closing_notional = Decimal("0")
+        final.net_return_bps = None
+        final.return_bps = 0.0
+    final.net_pnl = total_net_pnl
+    final.realized_pnl = total_realized_pnl
+    final.fee = total_fee
+    final.fee_basis_complete = bool(all(
+        bool(getattr(row, "fee_basis_complete", False))
+        and Decimal(str(row.fee or 0)).is_finite()
+        and Decimal(str(row.net_pnl or 0)).is_finite()
+        and Decimal(str(row.realized_pnl or 0)).is_finite()
+        for row in rows
+    ))
+    for row in rows[:-1]:
+        row.lifecycle_status = "PARTIAL_CLOSED"
+    final.lifecycle_status = "CLOSED"
+    try:
+        metadata = json.loads(final.metadata_json or "{}")
+    except (TypeError, ValueError):
+        metadata = {}
+    if isinstance(metadata, dict):
+        metadata["aggregate_fill_count"] = len(rows)
+        metadata["aggregate_realized_pnl"] = str(total_realized_pnl)
+        metadata["total_closing_notional"] = str(final.closing_notional)
+        metadata["aggregate_closing_quantity"] = str(total_quantity if notional_complete else Decimal("0"))
+        metadata["net_pnl"] = str(total_net_pnl) if final.fee_basis_complete else None
+        metadata["aggregate_net_pnl"] = str(total_net_pnl) if final.fee_basis_complete else None
+        metadata["aggregate_fee_basis_complete"] = bool(final.fee_basis_complete)
+        metadata["aggregate_net_return_bps"] = (
+            str(final.net_return_bps) if final.net_return_bps is not None else None
+        )
+        final.metadata_json = json.dumps(metadata, default=str)
+    return final
+
+
+async def _load_current_strategy_outcomes_for_close(
+    db, *, trade_id: int, closing_outcome_id: int
+):
+    """Lock only partial fills from the active lifecycle plus its closing fill.
+
+    A closed row from an earlier position lifecycle must never be folded into a
+    later position's aggregate, even when both lifecycles share the entry trade ID.
+    """
+    result = await db.execute(
+        select(StrategyOutcome).where(
+            StrategyOutcome.trade_id == int(trade_id),
+            or_(
+                StrategyOutcome.lifecycle_status == "OPEN",
+                StrategyOutcome.id == int(closing_outcome_id),
+            ),
+        ).with_for_update()
+    )
+    return result.scalars().all()
 
 
 class RiskBlocked(RuntimeError):
@@ -265,8 +387,15 @@ async def _execution_health_block(db, customer_id: int | None) -> str | None:
     inferred and no threshold is silently substituted.
     """
     window = max(1, int(settings.execution_health_window_orders))
-    outcomes_q = select(StrategyOutcome.net_return_bps).order_by(StrategyOutcome.created_at.desc()).limit(
-        int(settings.max_consecutive_losses)
+    outcomes_q = (
+        select(StrategyOutcome.net_return_bps)
+        .where(
+            StrategyOutcome.lifecycle_status == "CLOSED",
+            StrategyOutcome.closing_notional > 0,
+            StrategyOutcome.fee_basis_complete.is_(True),
+        )
+        .order_by(StrategyOutcome.created_at.desc())
+        .limit(int(settings.max_consecutive_losses))
     )
     if customer_id is not None:
         outcomes_q = outcomes_q.where(StrategyOutcome.customer_id == customer_id)
@@ -503,7 +632,16 @@ async def risk_gate(symbol: str, price: float, quantity: float, live: bool = Fal
         if settings.edge_decay_halt_enabled and not reducing:
             # Stop NEW entries when realized net returns are statistically negative (z <= -edge_decay_z_halt vs a zero-edge null).
             # Reducing/closing orders always pass. Resumes automatically once the rolling window recovers; a human decides about live.
-            qout = select(StrategyOutcome.net_return_bps).order_by(StrategyOutcome.created_at.desc()).limit(int(settings.edge_decay_window_trades))
+            qout = (
+                select(StrategyOutcome.net_return_bps)
+                .where(
+                    StrategyOutcome.lifecycle_status == "CLOSED",
+                    StrategyOutcome.closing_notional > 0,
+                    StrategyOutcome.fee_basis_complete.is_(True),
+                )
+                .order_by(StrategyOutcome.created_at.desc())
+                .limit(int(settings.edge_decay_window_trades))
+            )
             qout = qout.where(StrategyOutcome.customer_id == customer_id) if customer_id is not None else qout.where(StrategyOutcome.customer_id.is_(None))
             realized = [float(v) / 10_000.0 for v in (await db.execute(qout)).scalars().all() if v is not None]
             decay = edge_decay_check(realized, expected_mean=0.0, min_obs=int(settings.edge_decay_min_trades), z_halt=float(settings.edge_decay_z_halt))
@@ -675,8 +813,8 @@ def _prepare_live_fee(trade: Trade, order: dict[str, Any], filled: float, fill_p
     """Set cumulative broker fees with Decimal and return the exact delta to settle.
 
     Broker fees are cumulative per order, so only the increase over what was already
-    charged is settled. A fee is never lowered here (no automatic refunds); an estimate
-    that later proves too high is left for manual reconciliation.
+    charged is settled. A fee whose currency cannot be converted is withheld until a
+    later broker snapshot supplies its authoritative denomination.
     """
     prev = Decimal(str(trade.fee or 0)).quantize(
         Decimal("0.000001"), rounding=ROUND_HALF_EVEN
@@ -685,6 +823,19 @@ def _prepare_live_fee(trade: Trade, order: dict[str, Any], filled: float, fill_p
     observed_cumulative, quality, note = extract_order_fee_quote_decimal(
         order or {}, trade.symbol, fill_price, filled, fallback_taker_bps=bps
     )
+    if not fee_quality_is_verified(quality):
+        # Every withheld fee needs another broker-history pass, including an
+        # estimated fallback. Preserve the stronger UNVERIFIED state when a
+        # prior snapshot already reported a fee with an unknown denomination.
+        # The pending flag only schedules another broker-history lookup. It does
+        # not prove that this snapshot contained a fee with an unknown currency.
+        # Keep the quality returned for the current snapshot so an estimated
+        # fallback cannot create a false unknown-denomination incident.
+        trade.fee_reconciliation_pending = True
+        return Decimal("0"), prev, quality, note
+    # Only an authoritative denomination clears the pending state. The flag is
+    # changed in the same transaction as the eventual ledger settlement.
+    trade.fee_reconciliation_pending = False
     # Match ledger Numeric(38,6) booking semantics on the cumulative amount, not
     # by rounding each raw delta independently. This avoids repeated sub-micro fees
     # accumulating a different total in the trade row than in the ledger.
@@ -697,17 +848,54 @@ def _prepare_live_fee(trade: Trade, order: dict[str, Any], filled: float, fill_p
 
 
 async def _post_live_fee(db, trade: Trade, delta: Decimal, cumulative: Decimal, quality: str, note: str) -> None:
-    """Charge the fee delta to the customer ledger (idempotent) and flag estimated fees for review."""
-    if trade.customer_id is None or delta <= 0:
+    """Settle only exchange-reported or deterministically converted fee amounts."""
+    if trade.customer_id is None:
         return
-    await settle_trading_fee(db, customer_id=trade.customer_id, fee=delta,
-                             reference_id=f"trade:{trade.id}:fee:{_money_ref(cumulative)}", strict=False)
-    if quality == ESTIMATED:
+    if not fee_quality_is_verified(quality):
+        withheld = quality == UNVERIFIED
+        incident_key = "LIVE_FEE_UNVERIFIED" if withheld else "LIVE_FEE_ESTIMATED"
+        summary = (
+            "Live fee denomination is unknown; customer settlement is withheld pending broker reconciliation"
+            if withheld
+            else "Live fill fee was estimated, not reported by the exchange; no estimated amount was debited"
+        )
         await record_ledger_incident(
-            db, key=f"LIVE_FEE_ESTIMATED:{trade.id}", severity="HIGH",
-            summary="Live fill fee was estimated, not reported by the exchange; true-up against fetch_my_trades",
-            detail={"trade_id": trade.id, "customer_id": trade.customer_id, "estimated_cumulative_fee": cumulative, "note": note},
-            customer_id=trade.customer_id)
+            db,
+            key=f"{incident_key}:{trade.id}",
+            severity="HIGH",
+            summary=summary,
+            detail={
+                "trade_id": trade.id,
+                "customer_id": trade.customer_id,
+                "cumulative_fee": cumulative,
+                "fee_quality": quality,
+                "note": note,
+            },
+            customer_id=trade.customer_id,
+        )
+        return
+    if delta > 0:
+        await settle_trading_fee(
+            db,
+            customer_id=trade.customer_id,
+            fee=delta,
+            reference_id=f"trade:{trade.id}:fee:{_money_ref(cumulative)}",
+            strict=False,
+        )
+    # The broker's authoritative denomination is now known and the fee delta
+    # has been settled successfully (or was already settled by idempotency).
+    # Resolve the matching incident in this same database transaction.
+    for incident_type in ("LIVE_FEE_UNVERIFIED", "LIVE_FEE_ESTIMATED"):
+        incident = (await db.execute(
+            select(Incident).where(
+                Incident.incident_key == f"{incident_type}:{trade.id}"
+            ).with_for_update()
+        )).scalar_one_or_none()
+        if incident and str(incident.status or "").upper() not in {"RESOLVED", "CLOSED"}:
+            incident.status = "RESOLVED"
+            incident.resolved_at = utcnow()
+            incident.resolved_by = "system:broker-fee-reconciliation"
+            incident.updated_at = utcnow()
 
 
 async def _refresh_live_customer_equity(db, customer_id: int) -> None:
@@ -737,9 +925,391 @@ async def _refresh_live_customer_equity(db, customer_id: int) -> None:
         account.daily_start_equity = account.equity
 
 
-async def _apply_fill_to_position(db, trade: Trade, new_filled: float, fill_price: float):
+async def _apply_reconciled_live_fee_basis(
+    db, trade: Trade, fee_delta: Decimal | float
+) -> None:
+    """Apply an authoritative fee correction when the broker reports no new fill.
+
+    The ledger debit and this correction run in the same database transaction.
+    If the existing position/outcome records cannot prove how the fee belongs to
+    an entry or close, raise so neither the debit nor the cumulative trade fee
+    is committed with stale net-return evidence.
+    """
+    delta_fee = Decimal(str(fee_delta or 0))
+    if not delta_fee.is_finite() or delta_fee < 0:
+        raise ValueError("reconciled fee delta must be a finite non-negative amount")
+    if delta_fee == 0:
+        return
+
+    rows = (await db.execute(
+        select(StrategyOutcome)
+        .where(or_(
+            StrategyOutcome.trade_id == trade.id,
+            StrategyOutcome.closing_trade_id == trade.id,
+        ))
+        .order_by(StrategyOutcome.sequence, StrategyOutcome.id)
+        .with_for_update()
+    )).scalars().all()
+    entry_rows = [row for row in rows if int(row.trade_id) == int(trade.id)]
+    closing_rows = [
+        row for row in rows
+        if row.closing_trade_id is not None
+        and int(row.closing_trade_id) == int(trade.id)
+    ]
+
+    compatible_entry_ids = select(Trade.id).where(
+        Trade.mode == trade.mode,
+        Trade.customer_id == trade.customer_id,
+    )
+    positions = (await db.execute(
+        select(Position).where(
+            Position.symbol == trade.symbol,
+            Position.exchange == trade.exchange,
+            Position.customer_id == trade.customer_id,
+            Position.entry_trade_id.in_(compatible_entry_ids),
+        ).with_for_update()
+    )).scalars().all()
+    position = positions[0] if positions else None
+
+    def _qty(row) -> Decimal:
+        qty = Decimal(str(row.closing_quantity or 0))
+        if not qty.is_finite() or qty <= 0:
+            raise ValueError(
+                f"cannot allocate recovered fee: outcome {row.id} has no verified closing quantity"
+            )
+        return qty
+
+    def _metadata(row) -> dict[str, Any]:
+        try:
+            value = json.loads(row.metadata_json or "{}")
+        except (TypeError, ValueError) as exc:
+            raise ValueError(
+                f"cannot allocate recovered fee: outcome {row.id} metadata is unreadable"
+            ) from exc
+        if not isinstance(value, dict) or not {
+            "allocated_entry_fee", "closing_fee"
+        }.issubset(value):
+            raise ValueError(
+                f"cannot allocate recovered fee: outcome {row.id} lacks fee allocation evidence"
+            )
+        return value
+
+    entry_fee_by_row: dict[int, Decimal] = {}
+    closing_fee_by_row: dict[int, Decimal] = {}
+    position_entry_fee_delta = Decimal("0")
+
+    if entry_rows:
+        # The original entry order can be apportioned only if its own filled
+        # quantity is the lifecycle quantity. If other add-on orders were mixed
+        # into the position, legacy outcomes do not retain lot-level attribution.
+        episode = (await db.execute(
+            select(TradeLearningEpisode).where(
+                TradeLearningEpisode.entry_trade_id == trade.id
+            ).with_for_update()
+        )).scalar_one_or_none()
+        entry_quantity = Decimal(str(
+            episode.entry_quantity if episode is not None else trade.filled_quantity
+        ))
+        trade_quantity = Decimal(str(trade.filled_quantity or 0))
+        if (
+            not entry_quantity.is_finite()
+            or not trade_quantity.is_finite()
+            or entry_quantity <= 0
+            or abs(entry_quantity - trade_quantity) > Decimal("0.000001")
+        ):
+            raise ValueError(
+                f"cannot safely apportion recovered entry fee for trade {trade.id}: "
+                "position includes other entry fills"
+            )
+        closed_quantity = sum((_qty(row) for row in entry_rows), Decimal("0"))
+        remaining_quantity = Decimal("0")
+        if position is not None and int(position.entry_trade_id or 0) == int(trade.id):
+            remaining_quantity = abs(Decimal(str(position.quantity or 0)))
+        if abs((closed_quantity + remaining_quantity) - trade_quantity) > Decimal("0.000001"):
+            raise ValueError(
+                f"cannot safely apportion recovered entry fee for trade {trade.id}: "
+                "closed and open quantities do not reconcile"
+            )
+        for row in entry_rows:
+            entry_fee_by_row[row.id] = delta_fee * _qty(row) / trade_quantity
+        position_entry_fee_delta += (
+            delta_fee * remaining_quantity / trade_quantity
+            if remaining_quantity > 0 else Decimal("0")
+        )
+
+    if closing_rows:
+        closed_quantity = sum((_qty(row) for row in closing_rows), Decimal("0"))
+        reversal_position_quantity = Decimal("0")
+        if position is not None and int(position.entry_trade_id or 0) == int(trade.id):
+            reversal_position_quantity = abs(Decimal(str(position.quantity or 0)))
+        trade_quantity = Decimal(str(trade.filled_quantity or 0))
+        if (
+            not trade_quantity.is_finite()
+            or trade_quantity <= 0
+            or abs((closed_quantity + reversal_position_quantity) - trade_quantity)
+                > Decimal("0.000001")
+        ):
+            raise ValueError(
+                f"cannot safely apportion recovered closing fee for trade {trade.id}: "
+                "closing and reversal quantities do not reconcile"
+            )
+        for row in closing_rows:
+            closing_fee_by_row[row.id] = delta_fee * _qty(row) / trade_quantity
+        position_entry_fee_delta += (
+            delta_fee * reversal_position_quantity / trade_quantity
+            if reversal_position_quantity > 0 else Decimal("0")
+        )
+
+    if not entry_rows and not closing_rows:
+        # A fee on an add-on entry can be attached to the still-open aggregate
+        # position only before any closes exist. Once closes have occurred, the
+        # historical data has no lot attribution for that add-on order.
+        if (
+            position is None
+            or abs(float(position.quantity or 0.0)) <= 1e-12
+            or (str(trade.side).lower() == "buy") != (float(position.quantity or 0.0) > 0)
+        ):
+            raise ValueError(
+                f"cannot associate recovered fee for trade {trade.id} with an open position or outcome"
+            )
+        prior_outcomes = int((await db.execute(
+            select(func.count(StrategyOutcome.id)).where(
+                StrategyOutcome.trade_id == int(position.entry_trade_id)
+            )
+        )).scalar_one() or 0)
+        if prior_outcomes:
+            raise ValueError(
+                f"cannot safely allocate recovered add-on fee for trade {trade.id}: "
+                "position already has closed outcome rows"
+            )
+        position_entry_fee_delta = delta_fee
+
+    if position_entry_fee_delta:
+        if position is None or (
+            int(position.entry_trade_id or 0) != int(trade.id)
+            and (entry_rows or closing_rows)
+        ):
+            raise ValueError(
+                f"cannot attach recovered fee for trade {trade.id} to its position"
+            )
+        position.entry_fee = Decimal(str(position.entry_fee or 0)) + position_entry_fee_delta
+        # Preserve an existing unknown basis for earlier entry orders; for the
+        # directly corrected sole entry/reversal, the broker's exact fee closes it.
+        if int(position.entry_trade_id or 0) == int(trade.id):
+            position.entry_fee_basis_known = True
+
+    affected_entry_ids: set[int] = set()
+    for row in rows:
+        entry_add = entry_fee_by_row.get(row.id, Decimal("0"))
+        close_add = closing_fee_by_row.get(row.id, Decimal("0"))
+        if entry_add == 0 and close_add == 0:
+            continue
+        meta = _metadata(row)
+        try:
+            allocated = Decimal(str(meta["allocated_entry_fee"]))
+            close_fee = Decimal(str(meta["closing_fee"]))
+            fill_realized = Decimal(str(
+                meta.get("fill_realized_pnl", row.realized_pnl or 0)
+            ))
+        except (TypeError, ValueError, ArithmeticError) as exc:
+            raise ValueError(
+                f"cannot allocate recovered fee: outcome {row.id} has invalid fee metadata"
+            ) from exc
+        if not all(value.is_finite() for value in (allocated, close_fee, fill_realized)):
+            raise ValueError(
+                f"cannot allocate recovered fee: outcome {row.id} has non-finite fee metadata"
+            )
+        allocated += entry_add
+        close_fee += close_add
+        fill_fee = allocated + close_fee
+        entry_trade = trade if int(row.trade_id) == int(trade.id) else await db.get(Trade, row.trade_id)
+        close_trade = (
+            trade if int(row.closing_trade_id or 0) == int(trade.id)
+            else await db.get(Trade, row.closing_trade_id)
+        )
+        fill_basis_known = bool(
+            entry_trade is not None
+            and close_trade is not None
+            and not bool(getattr(entry_trade, "fee_reconciliation_pending", False))
+            and not bool(getattr(close_trade, "fee_reconciliation_pending", False))
+        )
+        row.fee = fill_fee
+        row.fee_basis_complete = fill_basis_known
+        try:
+            fill_notional = Decimal(str(meta.get("closing_notional") or 0))
+        except (TypeError, ValueError, ArithmeticError):
+            fill_notional = Decimal("0")
+        if fill_basis_known:
+            fill_net = fill_realized - fill_fee
+            row.net_pnl = fill_net
+            row.net_return_bps = (
+                float(fill_net / fill_notional * Decimal("10000"))
+                if fill_notional.is_finite() and fill_notional > 0 else None
+            )
+            meta["net_pnl"] = str(fill_net)
+        else:
+            row.net_pnl = None
+            row.net_return_bps = None
+            meta["net_pnl"] = None
+        meta["allocated_entry_fee"] = str(allocated)
+        meta["closing_fee"] = str(close_fee)
+        meta["fill_realized_pnl"] = str(fill_realized)
+        meta["fill_fee_basis_complete"] = fill_basis_known
+        meta["fee_basis_complete"] = fill_basis_known
+        row.metadata_json = json.dumps(meta, separators=(",", ":"), default=str)
+        affected_entry_ids.add(int(row.trade_id))
+
+    # Rebuild the CLOSED summary from per-fill allocation metadata. Never reuse
+    # its previous aggregate fee/completeness flag as evidence: that flag may
+    # have been false only because an earlier partial fee was still unknown.
+    aggregate_fee_totals: dict[int, tuple[Decimal, bool]] = {}
+    aggregate_rows_by_entry: dict[int, list[StrategyOutcome]] = {}
+    for entry_id in affected_entry_ids:
+        fill_rows = (await db.execute(
+            select(StrategyOutcome)
+            .where(
+                StrategyOutcome.trade_id == entry_id,
+                StrategyOutcome.closing_trade_id.is_not(None),
+            )
+            .order_by(StrategyOutcome.sequence, StrategyOutcome.id)
+            .with_for_update()
+        )).scalars().all()
+        aggregate_rows_by_entry[entry_id] = list(fill_rows)
+        total_fees = Decimal("0")
+        all_fee_bases_known = bool(fill_rows)
+        for fill_row in fill_rows:
+            try:
+                fill_meta = _metadata(fill_row)
+                allocated = Decimal(str(fill_meta["allocated_entry_fee"]))
+                close_fee = Decimal(str(fill_meta["closing_fee"]))
+            except (KeyError, TypeError, ValueError, ArithmeticError):
+                all_fee_bases_known = False
+                continue
+            if not allocated.is_finite() or not close_fee.is_finite():
+                all_fee_bases_known = False
+                continue
+            total_fees += allocated + close_fee
+            fill_basis = fill_meta.get(
+                "fill_fee_basis_complete",
+                fill_meta.get("fee_basis_complete", getattr(fill_row, "fee_basis_complete", False)),
+            )
+            if fill_basis is not True:
+                all_fee_bases_known = False
+        aggregate_fee_totals[entry_id] = (total_fees, all_fee_bases_known)
+
+        summaries = [
+            fill_row for fill_row in fill_rows
+            if str(getattr(fill_row, "lifecycle_status", "")).upper() == "CLOSED"
+        ]
+        if not summaries:
+            continue
+        summary = max(
+            summaries,
+            key=lambda item: (int(item.sequence or 0), int(item.id or 0)),
+        )
+        try:
+            summary_metadata = json.loads(summary.metadata_json or "{}")
+        except (TypeError, ValueError):
+            summary_metadata = {}
+        if not isinstance(summary_metadata, dict):
+            summary_metadata = {}
+        if "aggregate_realized_pnl" in summary_metadata:
+            aggregate_realized = Decimal(str(summary_metadata["aggregate_realized_pnl"]))
+        elif "aggregate_fill_count" in summary_metadata:
+            # Older aggregate rows store whole-trade realized PnL in this column.
+            aggregate_realized = Decimal(str(summary.realized_pnl or 0))
+        else:
+            aggregate_realized = sum(
+                (
+                    Decimal(str(_metadata(fill_row).get(
+                        "fill_realized_pnl", fill_row.realized_pnl or 0
+                    )))
+                    for fill_row in fill_rows
+                ),
+                Decimal("0"),
+            )
+        aggregate_notional = Decimal(str(
+            summary_metadata.get("total_closing_notional")
+            or summary_metadata.get("aggregate_closing_notional")
+            or summary.closing_notional
+            or 0
+        ))
+        summary.realized_pnl = aggregate_realized
+        summary.fee = total_fees
+        summary.fee_basis_complete = all_fee_bases_known
+        if (
+            all_fee_bases_known
+            and aggregate_notional.is_finite()
+            and aggregate_notional > 0
+            and aggregate_realized.is_finite()
+        ):
+            aggregate_net = aggregate_realized - total_fees
+            summary.net_pnl = aggregate_net
+            summary.net_return_bps = float(
+                aggregate_net / aggregate_notional * Decimal("10000")
+            )
+            summary_metadata["aggregate_net_pnl"] = str(aggregate_net)
+            summary_metadata["net_pnl"] = str(aggregate_net)
+            summary_metadata["aggregate_net_return_bps"] = str(summary.net_return_bps)
+        else:
+            summary.net_pnl = None
+            summary.net_return_bps = None
+            summary_metadata["aggregate_net_pnl"] = None
+            summary_metadata["net_pnl"] = None
+            summary_metadata["aggregate_net_return_bps"] = None
+        summary_metadata["aggregate_realized_pnl"] = str(aggregate_realized)
+        summary_metadata["aggregate_fee"] = str(total_fees)
+        summary_metadata["aggregate_fee_basis_complete"] = all_fee_bases_known
+        summary.metadata_json = json.dumps(
+            summary_metadata, separators=(",", ":"), default=str
+        )
+
+    # Learning rows must use each fill's fee allocation, not the final aggregate
+    # row's fee column (which already includes every partial fill).
+    for entry_id in affected_entry_ids:
+        episode = (await db.execute(
+            select(TradeLearningEpisode).where(
+                TradeLearningEpisode.entry_trade_id == entry_id
+            ).with_for_update()
+        )).scalar_one_or_none()
+        if episode is None:
+            continue
+        fill_rows = aggregate_rows_by_entry.get(entry_id, [])
+        total_fees, all_fee_bases_known = aggregate_fee_totals.get(
+            entry_id, (Decimal("0"), False)
+        )
+        if fill_rows and all_fee_bases_known:
+            if position is not None and int(position.entry_trade_id or 0) == entry_id:
+                if not bool(position.entry_fee_basis_known):
+                    continue
+                total_fees += Decimal(str(position.entry_fee or 0))
+            episode.total_fees = total_fees
+            episode.net_pnl = (
+                Decimal(str(episode.gross_pnl or 0)) - total_fees
+            ).quantize(Decimal("0.00000001"), rounding=ROUND_HALF_EVEN)
+            notional = abs(
+                Decimal(str(episode.entry_quantity or 0))
+                * Decimal(str(episode.entry_price or 0))
+            )
+            episode.return_bps = (
+                float(Decimal(str(episode.net_pnl)) / notional * Decimal("10000"))
+                if notional > 0 else 0.0
+            )
+            episode.updated_at = utcnow()
+
+
+async def _apply_fill_to_position(
+    db, trade: Trade, new_filled: float, fill_price: float,
+    *,
+    current_fill_fee: Decimal | float | None = None,
+    current_fill_fee_verified: bool = False,
+):
     delta = max(0.0, new_filled - trade.filled_quantity)
     if delta <= 0 or fill_price <= 0:
+        if current_fill_fee_verified and Decimal(str(current_fill_fee or 0)) > 0:
+            await _apply_reconciled_live_fee_basis(
+                db, trade, Decimal(str(current_fill_fee))
+            )
         trade.filled_quantity = new_filled
         trade.remaining_quantity = max(0.0, trade.requested_quantity - new_filled)
         return 0.0
@@ -767,6 +1337,12 @@ async def _apply_fill_to_position(db, trade: Trade, new_filled: float, fill_pric
     realized_strategy = str(getattr(position, "strategy", "") or trade_context.get("strategy") or "unknown") if position else str(trade_context.get("strategy") or "unknown")
     realized_regime = str(getattr(position, "entry_regime", "UNKNOWN") or trade_context.get("regime") or "UNKNOWN") if position else str(trade_context.get("regime") or "UNKNOWN")
     entry_trade_id = getattr(position, "entry_trade_id", None) if position else trade.id
+    closing_decimal = Decimal("0")
+    old_qty = 0.0
+    current_fee_decimal = Decimal(str(current_fill_fee or 0))
+    position_flipped = False
+    allocated_entry_fee_decimal = Decimal("0")
+    closing_order_fee_decimal = Decimal("0")
     if not position:
         position = Position(customer_id=trade.customer_id, trading_account_id=trade.trading_account_id, exchange=trade.exchange, symbol=trade.symbol, quantity=signed,
                             average_entry_price=Decimal(str(fill_price)), mark_price=Decimal(str(fill_price)),
@@ -777,7 +1353,10 @@ async def _apply_fill_to_position(db, trade: Trade, new_filled: float, fill_pric
                                 Decimal(str(delta)) * Decimal(str(fill_price))
                                 if settings.customer_cash_only_trading and trade.customer_id is not None and trade.mode == "LIVE"
                                 else Decimal("0")
-                            ))
+                            ),
+                            entry_fee=current_fee_decimal,
+                            entry_fee_basis_known=current_fill_fee_verified,
+                        )
         db.add(position)
         # The episode row is created with the order, but its timestamps and fill
         # facts must be populated from the first actual fill, not order submission.
@@ -813,6 +1392,13 @@ async def _apply_fill_to_position(db, trade: Trade, new_filled: float, fill_pric
                 position.entry_trade_id = trade.id
                 position.strategy = str(trade_context.get("strategy") or "unknown")
                 position.entry_regime = str(trade_context.get("regime") or "UNKNOWN")
+                position.entry_fee = current_fee_decimal
+                position.entry_fee_basis_known = current_fill_fee_verified
+            else:
+                position.entry_fee = Decimal(str(position.entry_fee or 0)) + current_fee_decimal
+                position.entry_fee_basis_known = bool(
+                    position.entry_fee_basis_known and current_fill_fee_verified
+                )
             old_qty_d = Decimal(str(old_qty))
             signed_d = Decimal(str(signed))
             fill_price_d = Decimal(str(fill_price))
@@ -830,7 +1416,6 @@ async def _apply_fill_to_position(db, trade: Trade, new_filled: float, fill_pric
                     + Decimal(str(delta)) * Decimal(str(fill_price))
                 )
         else:
-            closing = min(abs(old_qty), abs(signed))
             direction = 1 if old_qty > 0 else -1
             closing_decimal = min(abs(Decimal(str(old_qty))), abs(Decimal(str(signed))))
             realized_decimal = _exact_realized_pnl(
@@ -842,7 +1427,26 @@ async def _apply_fill_to_position(db, trade: Trade, new_filled: float, fill_pric
                 # exact amount that the ledger credits/debits for this fill.
                 realized_decimal = realized_decimal.quantize(Decimal("0.000001"), rounding=ROUND_HALF_EVEN)
             realized = float(realized_decimal)
+            old_entry_fee_decimal = Decimal(str(position.entry_fee or 0))
+            old_qty_decimal = abs(Decimal(str(old_qty)))
+            closing_order_fee_decimal = (
+                current_fee_decimal * closing_decimal / abs(Decimal(str(signed)))
+                if signed != 0 else Decimal("0")
+            )
+            entry_fee_basis_known = bool(position.entry_fee_basis_known)
+            allocated_entry_fee_decimal = (
+                old_entry_fee_decimal * closing_decimal / old_qty_decimal
+                if old_qty_decimal > 0 and entry_fee_basis_known else Decimal("0")
+            )
             position.quantity = old_qty + signed
+            position_flipped = bool(position.quantity) and (old_qty * position.quantity < 0)
+            if position_flipped:
+                position.entry_fee = current_fee_decimal - closing_order_fee_decimal
+                position.entry_fee_basis_known = current_fill_fee_verified
+            elif abs(float(position.quantity or 0.0)) < 1e-12:
+                position.entry_fee = Decimal("0")
+            else:
+                position.entry_fee = old_entry_fee_decimal - allocated_entry_fee_decimal
             if settings.customer_cash_only_trading and trade.customer_id is not None and trade.mode == "LIVE" and old_qty != 0:
                 old_qty_decimal = abs(Decimal(str(old_qty)))
                 full_allocation_release = closing_decimal >= old_qty_decimal
@@ -892,18 +1496,14 @@ async def _apply_fill_to_position(db, trade: Trade, new_filled: float, fill_pric
         episode = (await db.execute(
             select(TradeLearningEpisode).where(TradeLearningEpisode.entry_trade_id == episode_trade_id).with_for_update()
         )).scalar_one_or_none()
-        position_flipped = bool(old_qty if 'old_qty' in locals() else 0) and bool(position.quantity) and (old_qty * position.quantity < 0 if 'old_qty' in locals() else False)
         if position_flipped and episode is not None:
             # The previous position lifecycle has ended even though a new opposite
             # position was opened by the same order. Close the old episode before
             # initializing the new one below.
             episode.status = "COMPLETED"
             episode.closing_trade_id = trade.id
-            completed_outcomes = (await db.execute(
-                select(StrategyOutcome).where(StrategyOutcome.trade_id == episode_trade_id).with_for_update()
-            )).scalars().all()
-            for outcome in completed_outcomes:
-                outcome.lifecycle_status = "CLOSED"
+            # Finalize all partial-fill outcome rows together after this closing
+            # fill has been persisted; individual rows are not completed trades.
             episode.exit_price = float(fill_price)
             episode.exit_at = utcnow()
 
@@ -954,7 +1554,7 @@ async def _apply_fill_to_position(db, trade: Trade, new_filled: float, fill_pric
                 else:
                     episode.entry_price = float(fill_price)
                 episode.entry_quantity = new_qty
-            if realized_decimal != 0:
+            if closing_decimal > 0:
                 episode.gross_pnl = (
                     Decimal(str(episode.gross_pnl or 0)) + realized_decimal
                 ).quantize(Decimal("0.00000001"), rounding=ROUND_HALF_EVEN)
@@ -990,6 +1590,7 @@ async def _apply_fill_to_position(db, trade: Trade, new_filled: float, fill_pric
                 ) if notional > 0 else 0.0
             if abs(float(position.quantity or 0.0)) < 1e-12:
                 episode.status = "COMPLETED"
+                episode.closing_trade_id = trade.id
                 episode.exit_price = float(fill_price)
                 episode.exit_at = utcnow()
             elif episode.entry_quantity > 0:
@@ -1020,50 +1621,55 @@ async def _apply_fill_to_position(db, trade: Trade, new_filled: float, fill_pric
             # Keep the exact Decimal result through the custodial-ledger boundary;
             # do not round-trip the realized amount through a binary float first.
             await settle_realized_pnl(db, customer_id=trade.customer_id, amount=realized_decimal, reference_id=f"trade:{trade.id}:realized:{_qty_ref(new_filled)}", strict=False)
-        if realized_decimal != 0:
-            # Store observed outcome against the strategy that opened the position.
+        if closing_decimal > 0:
+            # Persist every closing fill, including zero-PnL fills, so weighted
+            # per-trade returns use the full completed notional.
             # This avoids attributing a close to the strategy of the closing order.
             attribution_trade_id = int(entry_trade_id or trade.id)
             existing_count = await db.execute(select(func.count(StrategyOutcome.id)).where(StrategyOutcome.trade_id == attribution_trade_id))
             sequence = int(existing_count.scalar_one() or 0) + 1
-            notional_decimal = abs(Decimal(str(delta)) * Decimal(str(fill_price)))
+            notional_decimal = abs(closing_decimal * Decimal(str(fill_price)))
             return_bps = float(
                 realized_decimal / notional_decimal * Decimal("10000")
             ) if notional_decimal > 0 else 0.0
-            closing_fee_decimal = Decimal(str(trade.fee or 0))
-            entry_row = await db.get(Trade, attribution_trade_id)
-            entry_fee_decimal = Decimal(str(entry_row.fee or 0)) if entry_row else Decimal("0")
-            episode_entry_qty = Decimal(str(episode.entry_quantity or 0)) if 'episode' in locals() and episode is not None else Decimal("0")
-            allocated_entry_fee_decimal = (
-                entry_fee_decimal * Decimal(str(closing)) / episode_entry_qty
-                if episode_entry_qty > 0 else Decimal("0")
-            )
-            net_pnl_decimal = realized_decimal - closing_fee_decimal - allocated_entry_fee_decimal
-            net_pnl = float(net_pnl_decimal)
+            # Use only this fill's fee delta, allocated to the quantity that
+            # closed the old position (not the cumulative Trade.fee balance).
+            closing_fee_decimal = closing_order_fee_decimal
+            fee_for_completed_trade = closing_fee_decimal + allocated_entry_fee_decimal
+            net_pnl_decimal = realized_decimal - fee_for_completed_trade
             net_return_bps = float(
                 net_pnl_decimal / notional_decimal * Decimal("10000")
             ) if notional_decimal > 0 else 0.0
-            db.add(StrategyOutcome(
+            outcome_row = StrategyOutcome(
                 trade_id=attribution_trade_id, closing_trade_id=trade.id, customer_id=trade.customer_id,
                 bot_id=int(trade_context.get("bot_id")) if str(trade_context.get("bot_id", "")).isdigit() else None,
                 strategy=realized_strategy, regime=realized_regime, asset=str(trade_context.get("asset") or "crypto"),
                 symbol=trade.symbol, timeframe=trade.timeframe, side=trade.side,
-                realized_pnl=realized_decimal, fee=closing_fee_decimal, return_bps=return_bps,
+                realized_pnl=realized_decimal, fee=fee_for_completed_trade, return_bps=return_bps,
                 net_pnl=net_pnl_decimal, net_return_bps=net_return_bps,
-                lifecycle_status="CLOSED" if abs(float(position.quantity or 0.0)) < 1e-12 else "OPEN",
+                closing_quantity=closing_decimal,
+                closing_notional=notional_decimal,
+                fee_basis_complete=bool(entry_fee_basis_known and current_fill_fee_verified),
+                lifecycle_status="CLOSED" if position_flipped or abs(float(position.quantity or 0.0)) < 1e-12 else "OPEN",
                 mode=trade.mode, sequence=sequence, model_version=str(trade_context.get("model_version") or ""),
                 metadata_json=json.dumps({
                     "entry_trade_id": attribution_trade_id, "closing_trade_id": trade.id,
-                    "fill_price": str(fill_price), "entry_fee": str(entry_fee_decimal),
-                    "allocated_entry_fee": str(allocated_entry_fee_decimal), "net_pnl": str(net_pnl_decimal),
+                    "fill_price": str(fill_price),
+                    "allocated_entry_fee": str(allocated_entry_fee_decimal),
+                    "closing_fee": str(closing_fee_decimal),
+                    "fee_basis_complete": bool(entry_fee_basis_known and current_fill_fee_verified),
+                    "net_pnl": str(net_pnl_decimal),
                 }, default=str),
-            ))
-            if abs(float(position.quantity or 0.0)) < 1e-12:
-                completed_outcomes = (await db.execute(
-                    select(StrategyOutcome).where(StrategyOutcome.trade_id == attribution_trade_id).with_for_update()
-                )).scalars().all()
-                for outcome in completed_outcomes:
-                    outcome.lifecycle_status = "CLOSED"
+            )
+            db.add(outcome_row)
+            if position_flipped or abs(float(position.quantity or 0.0)) < 1e-12:
+                await db.flush()
+                completed_outcomes = await _load_current_strategy_outcomes_for_close(
+                    db,
+                    trade_id=attribution_trade_id,
+                    closing_outcome_id=outcome_row.id,
+                )
+                _aggregate_completed_strategy_outcomes(completed_outcomes)
         if position.quantity:
             position.unrealized_pnl = (
                 Decimal(str(position.quantity))
@@ -1715,7 +2321,11 @@ async def advance_platform_paper_orders(
                                 fill_quantity * fill_price * Decimal(str(profile.taker_bps))
                                 / Decimal("10000")
                             )
-                            await _apply_fill_to_position(db, trade, float(new_filled), float(fill_price))
+                            await _apply_fill_to_position(
+                                db, trade, float(new_filled), float(fill_price),
+                                current_fill_fee=fee_decimal,
+                                current_fill_fee_verified=True,
+                            )
                             weighted_average = (
                                 (old_filled * old_average + fill_quantity * fill_price) / new_filled
                                 if new_filled > 0 else fill_price
@@ -2573,7 +3183,11 @@ async def execute_signal(symbol: str, side: str, quantity: float, price: float, 
             t = await db.get(Trade, trade_id)
             t.broker_order_id = broker_id
             fee_delta, fee_cum, fee_quality, fee_note = _prepare_live_fee(t, order, filled, fill_price, PROFILES.get(asset, PROFILES["crypto"]).taker_bps)
-            await _apply_fill_to_position(db, t, filled, fill_price)
+            await _apply_fill_to_position(
+                db, t, filled, fill_price,
+                current_fill_fee=fee_delta,
+                current_fill_fee_verified=fee_quality_is_verified(fee_quality),
+            )
             await _post_live_fee(db, t, fee_delta, fee_cum, fee_quality, fee_note)
             if customer_id is not None and str(t.mode or "").upper() == "LIVE":
                 await _refresh_live_customer_equity(db, customer_id)
@@ -2699,7 +3313,11 @@ async def _apply_broker_snapshot(db, trade: Trade, order: dict[str, Any]):
         )
 
     fee_delta, fee_cum, fee_quality, fee_note = _prepare_live_fee(trade, order, filled, avg)
-    realized_delta = await _apply_fill_to_position(db, trade, filled, avg)
+    realized_delta = await _apply_fill_to_position(
+        db, trade, filled, avg,
+        current_fill_fee=fee_delta,
+        current_fill_fee_verified=fee_quality_is_verified(fee_quality),
+    )
     await _post_live_fee(db, trade, fee_delta, fee_cum, fee_quality, fee_note)
 
     if status in {"closed", "filled"} and remaining <= 0:
@@ -2801,7 +3419,10 @@ async def reconcile_customer_live_orders(exchanges: list[str] | None = None) -> 
     async with SessionLocal() as db:
         query = select(Trade).where(
             Trade.customer_id.is_not(None),
-            Trade.status.in_(["PENDING", "OPEN", "PARTIAL", "UNKNOWN"]),
+            or_(
+                Trade.status.in_(["PENDING", "OPEN", "PARTIAL", "UNKNOWN"]),
+                Trade.fee_reconciliation_pending.is_(True),
+            ),
             Trade.exchange.in_(list(requested)),
         )
         trades = (await db.execute(query.order_by(Trade.updated_at).limit(200))).scalars().all()
