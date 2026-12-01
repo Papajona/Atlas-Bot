@@ -272,6 +272,9 @@ class CustomerDataClientTest {
         val orderJson = """{"client_order_id":"android-paper-test","symbol":"BTC/USDT","side":"BUY","status":"SUBMITTED","order_type":"LIMIT","quantity":"0.001","filled_quantity":"0","remaining_quantity":"0.001","limit_price":"65000","average_fill_price":null}"""
         val server = MockWebServer()
         server.enqueue(MockResponse().setResponseCode(200).setBody(
+            """{"status":"INITIALIZED","virtual_only":true,"currency":"USDT","starting_cash":"10000","balances":[]}"""
+        ))
+        server.enqueue(MockResponse().setResponseCode(200).setBody(
             """{"status":"SUBMITTED","virtual_only":true,"fill_note":"Fills require a later completed bar.","order":$orderJson}"""
         ))
         server.enqueue(MockResponse().setResponseCode(200).setBody(
@@ -299,6 +302,12 @@ class CustomerDataClientTest {
             assertEquals("LIMIT", submitted.order?.orderType)
             assertEquals("65000", submitted.order?.limitPrice)
             assertTrue(submitted.fillNote!!.contains("later completed bar"))
+
+            val initializeRequest = server.takeRequest()
+            assertEquals("POST", initializeRequest.method)
+            assertEquals("/api/customer/paper/account/initialize", initializeRequest.path)
+            assertEquals("Bearer aal2-customer-token", initializeRequest.getHeader("Authorization"))
+            assertEquals(0, JSONObject(initializeRequest.body.readUtf8()).length())
 
             val submitRequest = server.takeRequest()
             assertEquals("POST", submitRequest.method)
@@ -334,6 +343,34 @@ class CustomerDataClientTest {
             assertEquals("POST", cancelRequest.method)
             assertEquals("/api/customer/paper/orders/android-paper-test/cancel", cancelRequest.path)
             assertTrue(JSONObject(cancelRequest.body.readUtf8()).getString("idempotency_key").isNotBlank())
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun mobilePaperOrderStopsWhenVirtualAccountInitializationFails() = runBlocking {
+        val server = MockWebServer()
+        server.enqueue(MockResponse().setResponseCode(409).setBody(
+            """{"detail":"Paper-only account initialization is blocked"}"""
+        ))
+        server.start()
+        try {
+            val client = CustomerDataClient(server.url("/").toString())
+            val failure = runCatching {
+                client.submitPaperOrder(
+                    accessToken = "aal2-customer-token",
+                    symbol = "BTC/USDT",
+                    side = "BUY",
+                    quantity = "0.001"
+                )
+            }.exceptionOrNull()
+
+            assertTrue(failure is IllegalStateException)
+            assertTrue(failure?.message.orEmpty().contains("Paper-only account initialization is blocked"))
+            val request = server.takeRequest()
+            assertEquals("/api/customer/paper/account/initialize", request.path)
+            assertEquals(1, server.requestCount)
         } finally {
             server.shutdown()
         }
