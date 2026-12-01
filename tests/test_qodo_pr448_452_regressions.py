@@ -37,6 +37,7 @@ def test_customer_profile_backfill_encrypts_auth_pii_and_checks_legacy_identity(
     assert 'needs_auth_identity = ( jwt_email_missing or jwt_email_unconfirmed or profile is None or not str(profile.email or "").strip() )' in normalized_block
     assert "await _has_unmapped_legacy_customer_profile(db, uid)" in block
     assert "await _legacy_customer_email_conflict(db, uid, email)" in block
+    assert '"atlas_email_confirmed" in metadata' not in block
     assert "casefold()" in block
 
 
@@ -1407,8 +1408,16 @@ def test_existing_customer_profile_with_unconfirmed_auth_email_is_denied(monkeyp
 
 
 
+@pytest.mark.parametrize(
+    "user_metadata",
+    [
+        pytest.param({}, id="no-editable-confirmation-flag"),
+        pytest.param({"atlas_email_confirmed": True}, id="editable-true-is-ignored"),
+        pytest.param({"atlas_email_confirmed": False}, id="editable-false-is-ignored"),
+    ],
+)
 def test_existing_customer_jwt_with_email_and_no_optional_confirmation_claim_uses_legacy_fast_path(
-    monkeypatch,
+    monkeypatch, user_metadata
 ):
     from app import main
 
@@ -1437,7 +1446,7 @@ def test_existing_customer_jwt_with_email_and_no_optional_confirmation_claim_use
         return {
             "sub": "existing-customer-ordinary-jwt",
             "email": "stored@example.test",
-            "user_metadata": {},
+            "user_metadata": user_metadata,
         }
 
     async def unexpected_auth_lookup(_token):
@@ -1459,15 +1468,8 @@ def test_existing_customer_jwt_with_email_and_no_optional_confirmation_claim_use
     assert returned.status == "ACTIVE"
 
 
-@pytest.mark.parametrize(
-    "confirmation_claim",
-    [
-        pytest.param(("app_metadata", {"atlas_email_confirmed": False}), id="false-server-claim"),
-        pytest.param(("user_metadata", {"atlas_email_confirmed": True}), id="user-metadata-spoof"),
-    ],
-)
-def test_customer_auth_rechecks_existing_profile_for_untrusted_confirmation_metadata(
-    monkeypatch, confirmation_claim
+def test_customer_auth_rechecks_existing_profile_for_explicit_negative_server_claim(
+    monkeypatch,
 ):
     from fastapi import HTTPException
     from app import main
@@ -1490,13 +1492,11 @@ def test_customer_auth_rechecks_existing_profile_for_untrusted_confirmation_meta
 
     auth_calls = []
 
-    async def claims_with_untrusted_metadata(_authorization, *, require_aal2=True):
-        claim_name, claim_value = confirmation_claim
+    async def claims_with_negative_server_claim(_authorization, *, require_aal2=True):
         return {
             "sub": "existing-customer-untrusted-confirmation",
             "email": "stored@example.test",
-            "user_metadata": {},
-            claim_name: claim_value,
+            "app_metadata": {"atlas_email_confirmed": False},
         }
 
     async def unconfirmed_auth_user(token):
@@ -1508,7 +1508,7 @@ def test_customer_auth_rechecks_existing_profile_for_untrusted_confirmation_meta
             "user_metadata": {},
         }
 
-    monkeypatch.setattr(main, "customer_claims", claims_with_untrusted_metadata)
+    monkeypatch.setattr(main, "customer_claims", claims_with_negative_server_claim)
     monkeypatch.setattr(main, "_supabase_user", unconfirmed_auth_user)
 
     with pytest.raises(HTTPException) as raised:
@@ -1578,26 +1578,16 @@ def test_customer_auth_uses_server_signed_app_metadata_confirmation_claim(monkey
     assert returned is profile
     assert claims["app_metadata"]["atlas_email_confirmed"] is True
 
-def test_customer_auth_without_confirmation_claims_requires_auth_lookup(monkeypatch):
-    """Legacy tokens without the server-issued claim must use the Auth fallback."""
+def test_new_customer_user_metadata_cannot_replace_auth_email_confirmation(monkeypatch):
+    """A user-editable confirmation flag cannot provision a new customer."""
     import asyncio
     import pytest
     from fastapi import HTTPException
-    from types import SimpleNamespace
     from app import main
-
-    profile = SimpleNamespace(
-        id=908,
-        auth_user_id="legacy-token-customer",
-        email="legacy@example.test",
-        display_name="Legacy Customer",
-        status="ACTIVE",
-        identity_review_required=False,
-    )
 
     class Result:
         def scalar_one_or_none(self):
-            return profile
+            return None
 
     class Database:
         async def execute(self, _statement):
