@@ -219,9 +219,15 @@ def test_benchmark_capture_status_marks_success_available_for_the_ui():
     reason="requires migrated PostgreSQL (ATLAS_POSTGRES_URL)",
 )
 async def test_postgres_concurrent_benchmark_capture_enforces_twenty_per_24_hours(monkeypatch):
-    """Exercise the advisory-lock cap using separate PostgreSQL transactions."""
+    """Exercise the cap and permission checks through a dedicated runtime-like login.
+
+    The bootstrap connection is used only to provision/clean up the disposable role
+    and customer fixture. Permission probes and all capture reads/writes run as a
+    NOSUPERUSER BYPASSRLS login with only the production capture-table grants.
+    """
     from cryptography.fernet import Fernet
-    from sqlalchemy import delete, func, select
+    from sqlalchemy import delete, func, select, text
+    from sqlalchemy.engine import make_url
     from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
     from app.benchmark_capture import (
@@ -236,24 +242,64 @@ async def test_postgres_concurrent_benchmark_capture_enforces_twenty_per_24_hour
     monkeypatch.setattr(settings, "app_encryption_keys_json", "")
     monkeypatch.setattr(settings, "app_encryption_active_key_id", "v1")
 
-    engine = create_async_engine(
-        os.environ["ATLAS_POSTGRES_URL"],
-        pool_size=30,
+    admin_url = make_url(os.environ["ATLAS_POSTGRES_URL"])
+    database_name = admin_url.database
+    if not database_name or not database_name.replace("_", "").isalnum():
+        raise AssertionError("ATLAS_POSTGRES_URL must identify a simple test database name")
+
+    role_name = f"atlas_benchmark_test_{uuid.uuid4().hex[:12]}"
+    role_password = uuid.uuid4().hex
+    quoted_role = f'"{role_name}"'
+    quoted_database = f'"{database_name}"'
+    admin_engine = create_async_engine(
+        admin_url,
+        pool_size=4,
         max_overflow=0,
         connect_args={"statement_cache_size": 0},
     )
-    sessions = async_sessionmaker(engine, expire_on_commit=False)
-    marker = uuid.uuid4().hex
+    admin_sessions = async_sessionmaker(admin_engine, expire_on_commit=False)
+    runtime_engine = None
     customer_id = None
+    role_created = False
     primary_error: BaseException | None = None
     cleanup_error: BaseException | None = None
+
     try:
-        async with sessions() as db:
-            permissions = await benchmark_capture_permissions(db)
-            assert permissions["bypasses_rls"] is True
-            assert permissions["can_select"] is True
-            assert permissions["can_insert"] is True
-            assert permissions["can_delete"] is True
+        # Create a unique throw-away login. It deliberately is not a superuser and
+        # receives only the schema/table/sequence rights required by this feature.
+        async with admin_engine.begin() as connection:
+            await connection.execute(text(
+                f"CREATE ROLE {quoted_role} LOGIN NOINHERIT BYPASSRLS "
+                f"NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION "
+                f"PASSWORD '{role_password}'"
+            ))
+            await connection.execute(text(
+                f"GRANT CONNECT ON DATABASE {quoted_database} TO {quoted_role}"
+            ))
+            await connection.execute(text(
+                f"GRANT USAGE ON SCHEMA public TO {quoted_role}"
+            ))
+            await connection.execute(text(
+                f"GRANT SELECT, INSERT, DELETE ON TABLE "
+                f"public.customer_benchmark_captures TO {quoted_role}"
+            ))
+            await connection.execute(text(
+                f"GRANT USAGE, SELECT ON SEQUENCE "
+                f"public.customer_benchmark_captures_id_seq TO {quoted_role}"
+            ))
+        role_created = True
+
+        runtime_url = admin_url.set(username=role_name, password=role_password)
+        runtime_engine = create_async_engine(
+            runtime_url,
+            pool_size=30,
+            max_overflow=0,
+            connect_args={"statement_cache_size": 0},
+        )
+        runtime_sessions = async_sessionmaker(runtime_engine, expire_on_commit=False)
+
+        marker = uuid.uuid4().hex
+        async with admin_sessions() as db:
             customer = CustomerProfile(
                 auth_user_id=f"benchmark-cap-{marker}",
                 email=f"benchmark-cap-{marker}@example.invalid",
@@ -264,8 +310,26 @@ async def test_postgres_concurrent_benchmark_capture_enforces_twenty_per_24_hour
             await db.commit()
             customer_id = customer.id
 
+        async with runtime_sessions() as db:
+            identity = (await db.execute(text("""
+                SELECT current_user AS role_name,
+                       role.rolsuper AS is_superuser,
+                       role.rolbypassrls AS bypasses_rls
+                FROM pg_roles AS role
+                WHERE role.rolname = current_user
+            """))).mappings().one()
+            assert identity["role_name"] == role_name
+            assert identity["is_superuser"] is False
+            assert identity["bypasses_rls"] is True
+
+            permissions = await benchmark_capture_permissions(db)
+            assert permissions["bypasses_rls"] is True
+            assert permissions["can_select"] is True
+            assert permissions["can_insert"] is True
+            assert permissions["can_delete"] is True
+
         async def submit(index):
-            async with sessions() as db:
+            async with runtime_sessions() as db:
                 result = await capture_strategy_prompt(
                     db,
                     customer_id=customer_id,
@@ -292,11 +356,12 @@ async def test_postgres_concurrent_benchmark_capture_enforces_twenty_per_24_hour
         assert not submission_errors, (
             f"{len(submission_errors)} concurrent capture transaction(s) failed"
         )
-        statuses = submissions
-        assert statuses.count("STORED") == MAX_CAPTURES_PER_24_HOURS
-        assert statuses.count("SKIPPED_DAILY_LIMIT") == 5
+        assert submissions.count("STORED") == MAX_CAPTURES_PER_24_HOURS
+        assert submissions.count("SKIPPED_DAILY_LIMIT") == 5
 
-        async with sessions() as db:
+        # Read the total through the bootstrap fixture connection, not the runtime
+        # login, so the assertion itself cannot be hidden by a permission failure.
+        async with admin_sessions() as db:
             stored = int(
                 (await db.execute(
                     select(func.count(BenchmarkPromptCapture.id)).where(
@@ -306,29 +371,29 @@ async def test_postgres_concurrent_benchmark_capture_enforces_twenty_per_24_hour
             )
             assert stored == MAX_CAPTURES_PER_24_HOURS
     except BaseException as exc:
-        # Preserve the actual assertion/submission failure while cleanup proceeds.
+        # Preserve the real assertion/permission failure while cleanup proceeds.
         primary_error = exc
 
     try:
-        if customer_id is not None:
-            async with sessions() as db:
-                await db.execute(
+        if runtime_engine is not None:
+            await runtime_engine.dispose()
+        async with admin_engine.begin() as connection:
+            if customer_id is not None:
+                await connection.execute(
                     delete(BenchmarkPromptCapture).where(
                         BenchmarkPromptCapture.customer_id == customer_id
                     )
                 )
-                await db.execute(
+                await connection.execute(
                     delete(CustomerProfile).where(CustomerProfile.id == customer_id)
                 )
-                await db.commit()
+            if role_created:
+                await connection.execute(text(f"DROP OWNED BY {quoted_role}"))
+                await connection.execute(text(f"DROP ROLE IF EXISTS {quoted_role}"))
     except BaseException as exc:
         cleanup_error = exc
     finally:
-        try:
-            await engine.dispose()
-        except BaseException as exc:
-            if cleanup_error is None:
-                cleanup_error = exc
+        await admin_engine.dispose()
 
     if primary_error is not None:
         raise primary_error.with_traceback(primary_error.__traceback__)
@@ -367,8 +432,14 @@ def test_capture_permission_probe_failure_is_rolled_back_to_a_savepoint(monkeypa
 
     db = Database()
     monkeypatch.setattr(benchmark_capture, "encrypt_text", lambda value: "enc:" + value)
-    # The prompt fingerprint is keyed separately from ciphertext encryption.
-    monkeypatch.setattr(benchmark_capture.settings, "app_encryption_key", "synthetic-benchmark-fingerprint-key")
+    # The HMAC fingerprint uses configured application key material. Disable the
+    # key ring explicitly so this test exercises the synthetic fallback key.
+    monkeypatch.setattr(benchmark_capture.settings, "app_encryption_keys_json", "")
+    monkeypatch.setattr(
+        benchmark_capture.settings,
+        "app_encryption_key",
+        "synthetic-benchmark-fingerprint-key",
+    )
     result = asyncio.run(benchmark_capture.capture_strategy_prompt(
         db,
         customer_id=7,
