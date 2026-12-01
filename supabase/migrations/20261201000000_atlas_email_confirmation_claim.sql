@@ -18,7 +18,6 @@ BEGIN
 END;
 $atlas_email_confirmation_claim$;
 
-ALTER FUNCTION public.atlas_sync_email_confirmation_claim() OWNER TO postgres;
 REVOKE ALL ON FUNCTION public.atlas_sync_email_confirmation_claim() FROM PUBLIC;
 
 DROP TRIGGER IF EXISTS trg_atlas_sync_email_confirmation_claim ON auth.users;
