@@ -189,7 +189,7 @@ async def test_auth_confirmation_claim_tracks_only_auth_users_confirmation_state
                         WHERE id = '0b4b5290-614e-47e5-95e9-b6a197f1d001'
                         """
                     ),
-                    { "spoofed_app_meta": json.dumps({"atlas_email_confirmed": True}) },
+                    {"spoofed_app_meta": json.dumps({"atlas_email_confirmed": True})},
                 )
                 after_spoof_claim = await connection.scalar(
                     text(
