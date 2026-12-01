@@ -1907,8 +1907,9 @@ def test_secret_scanner_detects_credentials_in_yaml_name_value_lists(tmp_path, m
 def test_secret_scanner_allows_normal_camel_case_helper_calls_and_flags_long_tokens(
     tmp_path, monkeypatch
 ):
-    lowercase_token = "abcdefghijkl" + "mnopqrst"
-    mixed_case_token = "aB8cD9eF0gH1i" + "J2kL3mN4"
+    fixture_token = _scanner_fixture_token()
+    lowercase_token = fixture_token.lower()
+    mixed_case_token = fixture_token.replace("a", "A", 1)
     source = (
         "token = generateCustomerTokenValue(customer)\n"
         "api_key = resolveSigningCredential(environment)\n"
