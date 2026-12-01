@@ -4035,14 +4035,26 @@ async def get_customer(
     )).scalar_one_or_none()
 
     email = str(claims.get("email") or "").strip().lower()[:320]
+    # A JWT fast path is allowed only with positive signed confirmation
+    # evidence. Missing optional claims are not proof of a confirmed address;
+    # explicit negative claims always force a current Auth lookup.
     jwt_email_unconfirmed = (
-        (
-            "email_confirmed_at" in claims
-            and not bool(claims.get("email_confirmed_at"))
+        not (
+            (
+                "email_confirmed_at" in claims
+                and bool(claims.get("email_confirmed_at"))
+            )
+            or claims.get("email_verified") is True
         )
         or (
-            "email_verified" in claims
-            and claims.get("email_verified") is not True
+            (
+                "email_confirmed_at" in claims
+                and not bool(claims.get("email_confirmed_at"))
+            )
+            or (
+                "email_verified" in claims
+                and claims.get("email_verified") is not True
+            )
         )
     )
     jwt_email_missing = not email
