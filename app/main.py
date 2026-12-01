@@ -4052,10 +4052,19 @@ async def get_customer(
     )).scalar_one_or_none()
 
     email = str(claims.get("email") or "").strip().lower()[:320]
-    # Supabase access tokens normally omit email_confirmed_at. Only an explicit
-    # falsy claim is a signal to recheck Auth; absence must not add an Auth call
-    # to every customer request.
-    jwt_email_unconfirmed = "email_confirmed_at" in claims and not bool(claims.get("email_confirmed_at"))
+    # Supabase access tokens normally omit confirmation claims. Only explicit
+    # unconfirmed values require a live Auth lookup; absence preserves the
+    # low-latency path for an existing profile with persisted encrypted PII.
+    jwt_email_unconfirmed = (
+        (
+            "email_confirmed_at" in claims
+            and not bool(claims.get("email_confirmed_at"))
+        )
+        or (
+            "email_verified" in claims
+            and claims.get("email_verified") is not True
+        )
+    )
     metadata = claims.get("user_metadata") if isinstance(claims.get("user_metadata"), dict) else {}
     name = str(metadata.get("full_name") or metadata.get("name") or "").strip()[:160]
 
