@@ -19,6 +19,25 @@ END;
 $atlas_email_confirmation_claim$;
 
 REVOKE ALL ON FUNCTION public.atlas_sync_email_confirmation_claim() FROM PUBLIC;
+DO $atlas_email_confirmation_claim_acl$
+DECLARE
+    role_name text;
+BEGIN
+    FOREACH role_name IN ARRAY ARRAY['anon', 'authenticated', 'service_role'] LOOP
+        IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = role_name) THEN
+            EXECUTE format(
+                'REVOKE ALL ON FUNCTION public.atlas_sync_email_confirmation_claim() FROM %I',
+                role_name
+            );
+        END IF;
+    END LOOP;
+
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'supabase_auth_admin') THEN
+        GRANT EXECUTE ON FUNCTION public.atlas_sync_email_confirmation_claim()
+            TO supabase_auth_admin;
+    END IF;
+END
+$atlas_email_confirmation_claim_acl$;
 
 DROP TRIGGER IF EXISTS trg_atlas_sync_email_confirmation_claim ON auth.users;
 CREATE TRIGGER trg_atlas_sync_email_confirmation_claim
