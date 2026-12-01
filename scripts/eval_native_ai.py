@@ -49,6 +49,78 @@ def _close(actual: Any, expected: Any) -> bool:
         return False
 
 
+def _validate_expected_labels(case_id: str, expected: dict[str, Any]) -> None:
+    """Reject labels that cannot exist in a valid Atlas strategy output."""
+    enum_fields = {
+        "asset": ALLOWED_ASSETS,
+        "direction": ALLOWED_DIRECTIONS,
+        "strategy_family": ALLOWED_FAMILIES,
+    }
+    for field, allowed in enum_fields.items():
+        if field in expected and (
+            not isinstance(expected[field], str) or expected[field] not in allowed
+        ):
+            raise ValueError(f"Case {case_id} has an invalid {field} label.")
+
+    if "symbol" in expected:
+        symbol = expected["symbol"]
+        if (
+            not isinstance(symbol, str)
+            or not symbol.strip()
+            or len(symbol) > 80
+            or any(char.isspace() or ord(char) < 32 for char in symbol)
+        ):
+            raise ValueError(f"Case {case_id} has an invalid symbol label.")
+
+    if "timeframes" in expected:
+        timeframes = expected["timeframes"]
+        if (
+            not isinstance(timeframes, list)
+            or not 1 <= len(timeframes) <= 5
+            or any(
+                not isinstance(item, str)
+                or re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,31}", item) is None
+                for item in timeframes
+            )
+            or len(set(timeframes)) != len(timeframes)
+        ):
+            raise ValueError(f"Case {case_id} has invalid timeframe labels.")
+
+    numeric_limits = {
+        "risk_per_trade": (0.0, 0.05, False),
+        "stop_loss_atr": (0.0, 10.0, True),
+        "take_profit_rr": (0.0, 10.0, True),
+    }
+    for field, (lower, upper, nullable) in numeric_limits.items():
+        if field not in expected:
+            continue
+        value = expected[field]
+        if nullable and value is None:
+            continue
+        if (
+            isinstance(value, bool)
+            or not isinstance(value, (int, float))
+            or not math.isfinite(float(value))
+            or not lower < float(value) <= upper
+        ):
+            raise ValueError(f"Case {case_id} has an invalid {field} label.")
+
+    if "sessions" in expected:
+        sessions = expected["sessions"]
+        if (
+            not isinstance(sessions, list)
+            or len(sessions) > 8
+            or any(
+                not isinstance(item, str)
+                or not item.strip()
+                or len(item) > 80
+                for item in sessions
+            )
+        ):
+            raise ValueError(f"Case {case_id} has invalid session labels.")
+
+
+
 def _load_dataset(path: Path) -> tuple[list[dict[str, Any]], dict[str, Any], str]:
     raw_bytes = path.read_bytes()
     fingerprint = hashlib.sha256(raw_bytes).hexdigest()
@@ -119,6 +191,7 @@ def _load_dataset(path: Path) -> tuple[list[dict[str, Any]], dict[str, Any], str
         unknown = set(expected) - EXPECTED_FIELDS - WARNING_FIELDS
         if unknown:
             raise ValueError(f"Case {case_id} has unsupported expected fields: {sorted(unknown)}")
+        _validate_expected_labels(case_id, expected)
         for marker_field in WARNING_FIELDS:
             markers = expected.get(marker_field, [])
             if not isinstance(markers, list) or any(not isinstance(x, str) or not x for x in markers):
