@@ -4007,6 +4007,16 @@ async def get_customer(
     )).scalar_one_or_none()
 
     email = str(claims.get("email") or "").strip().lower()[:320]
+    jwt_email_unconfirmed = (
+        (
+            "email_confirmed_at" in claims
+            and not bool(claims.get("email_confirmed_at"))
+        )
+        or (
+            "email_verified" in claims
+            and claims.get("email_verified") is not True
+        )
+    )
     metadata = claims.get("user_metadata") if isinstance(claims.get("user_metadata"), dict) else {}
     name = str(metadata.get("full_name") or metadata.get("name") or "").strip()[:160]
 
@@ -4022,7 +4032,11 @@ async def get_customer(
     # backfill the email when the existing profile has no encrypted email; do
     # not let a missing display name trigger a network call. Existing ACTIVE
     # users are not newly required to reconfirm an email; new profiles are.
-    needs_auth_identity = profile is None or not str(profile.email or "").strip()
+    needs_auth_identity = (
+        jwt_email_unconfirmed
+        or profile is None
+        or not str(profile.email or "").strip()
+    )
     if needs_auth_identity:
         user = await _supabase_user(_bearer_token(authorization))
         if str(user.get("id") or "") != uid:
