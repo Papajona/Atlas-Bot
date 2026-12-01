@@ -918,7 +918,12 @@ jobs:
           # re-upgrade through 0041 as a non-superuser using Supabase's exact
           # non-inheriting/non-SETtable control-plane membership shape.
           PGPASSWORD=test_password psql -X -v ON_ERROR_STOP=1 -h 127.0.0.1 -U atlas -d postgres <<'SQL'
-          DO $create_supabase_migration_probe_roles$
+          # The disposable PostgreSQL fixture cannot faithfully create a
+          # Supabase-managed GRANTED BY identity: stock PostgreSQL records the
+          # bootstrap role as grantor. Keep this fixture membership-free and let
+          # migration 0059 validate the exact Supabase grant when it is present.
+          PGPASSWORD=test_password psql -X -v ON_ERROR_STOP=1 -h 127.0.0.1 -U atlas -d postgres <<'SQL'
+          DO $ensure_migration_probe_postgres$
           BEGIN
               IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'postgres') THEN
                   ALTER ROLE postgres LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS
@@ -927,52 +932,9 @@ jobs:
                   CREATE ROLE postgres LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS
                       PASSWORD 'test_password';
               END IF;
-              IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'supabase_admin') THEN
-                  -- The local disposable CI control-plane actor must be able to
-                  -- issue the exact GRANTED BY membership row that the migration
-                  -- validates; do not add a second membership edge to the owner role.
-                  CREATE ROLE supabase_admin LOGIN SUPERUSER PASSWORD 'test_password';
-              ELSE
-                  ALTER ROLE supabase_admin LOGIN SUPERUSER PASSWORD 'test_password';
-              END IF;
           END
-          $create_supabase_migration_probe_roles$;
-          -- The disposable control-plane role is a superuser in this isolated
-          -- PostgreSQL fixture, so it grants the one intended membership directly.
-          -- Avoid a temporary ADMIN OPTION edge: downstream grants depend on it
-          -- and PostgreSQL correctly refuses to revoke that edge without CASCADE.
-          SQL
-          # Connect as the control-plane identity itself so PostgreSQL records
-          # supabase_admin as the actual grantor, not as a caller-selected label.
-          PGPASSWORD=test_password psql -X -v ON_ERROR_STOP=1 -h 127.0.0.1 -U supabase_admin -d postgres <<'SQL'
-          SELECT session_user, current_user;
-          DO $assert_control_plane_login$
-          BEGIN
-              IF session_user <> 'supabase_admin' OR current_user <> 'supabase_admin' THEN
-                  RAISE EXCEPTION 'CI membership simulation is not running as supabase_admin';
-              END IF;
-          END
-          $assert_control_plane_login$;
-          -- The connected control-plane identity is the grantor; omitting an
-          -- explicit GRANTED BY avoids PostgreSQL's extra delegation check.
-          GRANT atlas_ledger_trigger_owner TO postgres
-              WITH ADMIN OPTION, INHERIT FALSE, SET FALSE;
-          SQL
-          # Verify the exact membership after the direct control-plane grant.
-          PGPASSWORD=test_password psql -X -v ON_ERROR_STOP=1 -h 127.0.0.1 -U atlas -d postgres <<'SQL'
-          SELECT member_role.rolname AS member_role,
-                 granted_role.rolname AS granted_role,
-                 grantor_role.rolname AS grantor_role,
-                 m.admin_option,
-                 to_jsonb(m)->>'inherit_option' AS inherit_option,
-                 to_jsonb(m)->>'set_option' AS set_option
-          FROM pg_auth_members m
-          JOIN pg_roles member_role ON member_role.oid = m.member
-          JOIN pg_roles granted_role ON granted_role.oid = m.roleid
-          JOIN pg_roles grantor_role ON grantor_role.oid = m.grantor
-          WHERE m.roleid = (SELECT oid FROM pg_roles WHERE rolname = 'atlas_ledger_trigger_owner')
-             OR m.member = (SELECT oid FROM pg_roles WHERE rolname = 'atlas_ledger_trigger_owner');
-          DO $verify_supabase_trigger_owner_membership$
+          $ensure_migration_probe_postgres$;
+          DO $verify_fixture_trigger_owner_membership$
           DECLARE
               role_oid oid;
               membership_count integer;
@@ -980,29 +942,18 @@ jobs:
               SELECT oid INTO role_oid
               FROM pg_roles
               WHERE rolname = 'atlas_ledger_trigger_owner';
+              IF role_oid IS NULL THEN
+                  RAISE EXCEPTION 'trigger-owner role is missing from the restored fixture';
+              END IF;
               SELECT count(*) INTO membership_count
               FROM pg_auth_members
               WHERE roleid = role_oid OR member = role_oid;
-
-              IF membership_count <> 1 OR NOT EXISTS (
-                  SELECT 1
-                  FROM pg_auth_members m
-                  JOIN pg_roles member_role ON member_role.oid = m.member
-                  JOIN pg_roles grantor_role ON grantor_role.oid = m.grantor
-                  WHERE m.roleid = role_oid
-                    AND member_role.rolname = 'postgres'
-                    AND grantor_role.rolname = 'supabase_admin'
-                    AND m.admin_option
-                    AND (to_jsonb(m) ? 'inherit_option')
-                    AND COALESCE((to_jsonb(m)->>'inherit_option')::boolean, false) = false
-                    AND (to_jsonb(m) ? 'set_option')
-                    AND COALESCE((to_jsonb(m)->>'set_option')::boolean, false) = false
-              ) THEN
+              IF membership_count <> 0 THEN
                   RAISE EXCEPTION
-                      'CI Supabase trigger-owner membership does not match the exact control-plane grant';
+                      'fixture must not invent Supabase control-plane membership rows';
               END IF;
           END
-          $verify_supabase_trigger_owner_membership$;
+          $verify_fixture_trigger_owner_membership$;
           SQL
           PGPASSWORD=test_password createdb -h 127.0.0.1 -U atlas -O postgres atlas_migration_probe
           docker run --rm --network host --user "$(id -u):$(id -g)" -e PGPASSWORD=test_password -v /tmp:/tmp \
