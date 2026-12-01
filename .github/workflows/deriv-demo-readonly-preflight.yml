@@ -23,8 +23,6 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 3
     env:
-      DERIV_APP_ID: ${{ secrets.DERIV_APP_ID }}
-      DERIV_API_TOKEN: ${{ secrets.DERIV_API_TOKEN }}
       DERIV_LIVE_ENABLED: "false"
     steps:
       - name: Checkout exact workflow commit
@@ -38,11 +36,35 @@ jobs:
         with:
           python-version: "3.13"
 
-      - name: Install pinned WebSocket client
-        run: python -m pip install --disable-pip-version-check --no-input --no-deps "websockets==15.0.1"
-
-      - name: Authenticate read-only and check demo balance
+      - name: Install hash-locked WebSocket client
+        shell: bash
         run: |
           set -euo pipefail
-          python -m py_compile scripts/check_deriv_demo_readonly.py
+          python - <<'PY'
+          from pathlib import Path
+
+          lines = Path("requirements.lock").read_text(encoding="utf-8").splitlines()
+          try:
+              start = lines.index("websockets==15.0.1 \\")
+              end = lines.index("    # via", start)
+          except ValueError as exc:
+              raise SystemExit("Could not locate the pinned websockets entry in requirements.lock") from exc
+
+          requirement = "\\n".join(lines[start:end]).strip() + "\\n"
+          if "--hash=sha256:" not in requirement:
+              raise SystemExit("The websockets lock entry contains no SHA-256 hashes")
+          Path("${RUNNER_TEMP}/deriv-requirements.lock").write_text(requirement, encoding="utf-8")
+          PY
+          python -m pip install --disable-pip-version-check --no-input --no-deps --require-hashes -r "${RUNNER_TEMP}/deriv-requirements.lock"
+
+      - name: Check preflight script syntax
+        run: python -m py_compile scripts/check_deriv_demo_readonly.py
+
+      - name: Authenticate read-only and check demo balance
+        env:
+          DERIV_APP_ID: ${{ secrets.DERIV_APP_ID }}
+          DERIV_API_TOKEN: ${{ secrets.DERIV_API_TOKEN }}
+          DERIV_LIVE_ENABLED: "false"
+        run: |
+          set -euo pipefail
           python scripts/check_deriv_demo_readonly.py
