@@ -956,7 +956,7 @@ def test_stale_identity_quarantine_denies_protected_customer_access_after_confli
             return None
 
     async def verified_claims(_authorization, *, require_aal2=True):
-        return {"sub": "pending-customer", "email": "customer@example.test", "user_metadata": {}}
+        return {"sub": "pending-customer", "email": "customer@example.test", "app_metadata": {"atlas_email_confirmed": True}, "user_metadata": {}}
 
     async def no_remaining_conflict(_db, _uid, _email):
         return False
@@ -999,7 +999,7 @@ def test_identity_summary_can_show_pending_status_without_reactivating_account(m
             return None
 
     async def verified_claims(_authorization, *, require_aal2=True):
-        return {"sub": "pending-summary-customer", "email": "customer@example.test", "user_metadata": {}}
+        return {"sub": "pending-summary-customer", "email": "customer@example.test", "app_metadata": {"atlas_email_confirmed": True}, "user_metadata": {}}
 
     async def no_remaining_conflict(_db, _uid, _email):
         return False
@@ -1199,6 +1199,7 @@ async def test_customer_api_rejects_pending_identity_after_legacy_conflict_clear
             "sub": profile.auth_user_id,
             "email": profile.email,
             "user_metadata": {},
+            "app_metadata": {"atlas_email_confirmed": True},
             "aal": "aal2",
         }
 
@@ -1284,9 +1285,9 @@ def test_customer_auth_reuses_persisted_email_when_optional_jwt_claim_is_absent(
     # A missing signed JWT email must be checked against the current Auth
     # record even when the profile already has a persisted email.
     assert auth_calls == ["verified-token"]
-    # Existing profiles with their own stored email do not need the legacy
-    # duplicate-email probe after the current Auth identity is confirmed.
-    assert compared_emails == []
+    # A current Auth email obtained because the JWT omitted email must be
+    # screened against unmapped legacy identities before it is trusted.
+    assert compared_emails == ["confirmed@example.test"]
     assert returned.email == "stored@example.test"
 
 
