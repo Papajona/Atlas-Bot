@@ -4053,42 +4053,37 @@ async def get_customer(
 
     email = str(claims.get("email") or "").strip().lower()[:320]
     jwt_email_missing = not email
-    # Supabase access tokens normally omit confirmation claims. Only explicit
-    # unconfirmed values require a live Auth lookup; absence preserves the
-    # low-latency path for an existing profile with persisted encrypted PII.
-    # A JWT fast path is allowed only with positive signed confirmation
-    # evidence. Missing optional claims are not proof of a confirmed address;
-    # explicit negative claims always force a current Auth lookup.
     token_app_metadata = claims.get("app_metadata")
     token_app_metadata = (
         token_app_metadata if isinstance(token_app_metadata, dict) else {}
     )
     atlas_email_confirmed = token_app_metadata.get("atlas_email_confirmed")
+    metadata = (
+        claims.get("user_metadata")
+        if isinstance(claims.get("user_metadata"), dict)
+        else {}
+    )
+    # Supabase access tokens on legacy projects may omit the optional
+    # confirmation claims. For an already-provisioned profile with a non-empty
+    # signed JWT email, that omission preserves the legacy fast path. Explicit
+    # negative claims (or a user-editable confirmation lookalike) are never
+    # trusted and force a current Auth lookup. A missing JWT email is handled
+    # separately below and cannot be masked by persisted profile PII.
     jwt_email_unconfirmed = (
-        not (
-            atlas_email_confirmed is True
-            or (
-                "email_confirmed_at" in claims
-                and bool(claims.get("email_confirmed_at"))
-            )
-            or claims.get("email_verified") is True
+        (
+            "atlas_email_confirmed" in token_app_metadata
+            and atlas_email_confirmed is not True
         )
         or (
-            (
-                "atlas_email_confirmed" in token_app_metadata
-                and atlas_email_confirmed is not True
-            )
-            or (
-                "email_confirmed_at" in claims
-                and not bool(claims.get("email_confirmed_at"))
-            )
-            or (
-                "email_verified" in claims
-                and claims.get("email_verified") is not True
-            )
+            "email_confirmed_at" in claims
+            and not bool(claims.get("email_confirmed_at"))
         )
+        or (
+            "email_verified" in claims
+            and claims.get("email_verified") is not True
+        )
+        or "atlas_email_confirmed" in metadata
     )
-    metadata = claims.get("user_metadata") if isinstance(claims.get("user_metadata"), dict) else {}
     name = str(metadata.get("full_name") or metadata.get("name") or "").strip()[:160]
 
     # Prefer already-persisted encrypted PII when the verified JWT omits a
