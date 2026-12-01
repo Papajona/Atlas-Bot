@@ -993,19 +993,16 @@ def test_ledger_trigger_owner_accepts_only_the_supabase_control_plane_membership
     assert "WITH INHERIT TRUE, SET TRUE" in legacy
     assert "ALTER FUNCTION public.atlas_ledger_journal_deferred_check() OWNER TO %I" in legacy
     assert legacy.count("REVOKE %I FROM %I GRANTED BY %I") == 2
-    # CI uses a direct login as the disposable Supabase control-plane
-    # superuser to create exactly one managed membership. A temporary
-    # delegating edge would be non-revocable while the postgres grant depends on it.
-    assert "PGPASSWORD=test_password psql -X -v ON_ERROR_STOP=1 -h 127.0.0.1 -U supabase_admin -d postgres" in workflow
-    assert "GRANT atlas_ledger_trigger_owner TO postgres" in workflow
-    assert "WITH ADMIN OPTION, INHERIT FALSE, SET FALSE" in workflow
-    assert "GRANTED BY supabase_admin" not in workflow
-    assert "GRANT atlas_ledger_trigger_owner TO supabase_admin" not in workflow
-    assert "REVOKE atlas_ledger_trigger_owner FROM supabase_admin" not in workflow
-    assert "verify_supabase_trigger_owner_membership" in workflow
-    assert "grantor_role.rolname = 'supabase_admin'" in workflow
-    assert "COALESCE((to_jsonb(m)->>'inherit_option')::boolean, false) = false" in workflow
-    assert "COALESCE((to_jsonb(m)->>'set_option')::boolean, false) = false" in workflow
+    # The stock PostgreSQL fixture must not fabricate Supabase's delegated
+    # grantor identity. The migration itself retains the exact grantor check;
+    # this restore fixture verifies that no synthetic role edges are introduced.
+    assert "verify_fixture_trigger_owner_membership" in workflow
+    assert "membership_count <> 0" in workflow
+    assert "GRANT atlas_ledger_trigger_owner TO postgres" not in workflow
+    assert "-U supabase_admin -d postgres" not in workflow
+    assert "grantor_role.rolname = 'supabase_admin'" in integrity
+    assert "COALESCE((to_jsonb(m)->>'inherit_option')::boolean, false) = false" in integrity
+    assert "COALESCE((to_jsonb(m)->>'set_option')::boolean, false) = false" in integrity
     assert "GRANT atlas TO supabase_admin WITH ADMIN OPTION" not in workflow
 
     # CI covers the no-owner/no-ACL restore hardening and a non-superuser
