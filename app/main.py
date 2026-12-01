@@ -4055,10 +4055,10 @@ async def get_customer(
     )).scalar_one_or_none()
 
     email = str(claims.get("email") or "").strip().lower()[:320]
-    # Supabase access tokens commonly omit email confirmation metadata.
-    # An absent optional claim is not an explicit unconfirmed state: existing
-    # profiles can safely reuse their persisted email without an Auth round-trip.
-    # Recheck only when the JWT explicitly carries a falsy confirmation claim.
+    jwt_email_missing = not email
+    # A persisted profile email can supply customer display data, but it
+    # cannot prove the Auth account is confirmed or replace signed JWT email.
+    # Require positive signed confirmation evidence before using the JWT fast path.
     # A JWT fast path is allowed only with positive signed confirmation
     # evidence. Missing optional claims are not proof of a confirmed address;
     # explicit negative claims always force a current Auth lookup.
@@ -4102,11 +4102,11 @@ async def get_customer(
         email = email or str(profile.email or "").strip().lower()[:320]
         name = name or str(profile.display_name or "").strip()[:160]
 
-    # Existing encrypted profile data supplies the stable email when optional
-    # JWT metadata is absent. Auth is still required for explicit unconfirmed
-    # claims, profiles that do not exist yet, and profiles without stored email.
+    # Persisted encrypted profile data may fill a missing display field,
+    # but cannot satisfy the original JWT email or confirmation requirements.
     needs_auth_identity = (
-        jwt_email_unconfirmed
+        jwt_email_missing
+        or jwt_email_unconfirmed
         or profile is None
         or not str(profile.email or "").strip()
     )
