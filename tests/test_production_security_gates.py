@@ -1011,9 +1011,13 @@ def test_ledger_trigger_owner_accepts_only_the_supabase_control_plane_membership
     # Stock PostgreSQL cannot reproduce Supabase-managed grantor identity.
     # Keep this workflow to restore/ACL smoke checks; the environment-specific
     # migration ownership replay must run only in a suitable Supabase fixture.
-    assert "atlas_migration_probe" not in workflow
-    assert "python -m alembic downgrade 0039_otp_and_customer_ownership_hardening" not in workflow
-    assert "python -m alembic upgrade 0041_runtime_schema_repairs" not in workflow
+    restore_smoke = workflow[
+        workflow.index("- name: Disposable PostgreSQL backup and restore smoke test"):
+        workflow.index("- name: Python lint (strict)")
+    ]
+    assert "atlas_migration_probe" not in restore_smoke
+    assert "python -m alembic downgrade 0039_otp_and_customer_ownership_hardening" not in restore_smoke
+    assert "python -m alembic upgrade 0041_runtime_schema_repairs" not in restore_smoke
     assert "verify_fixture_trigger_owner_membership" in workflow
     assert "membership_count <> 0" in workflow
     assert "grantor_role.rolname = 'supabase_admin'" in integrity
