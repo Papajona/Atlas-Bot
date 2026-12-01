@@ -914,14 +914,9 @@ jobs:
           DATABASE_URL=postgresql+asyncpg://atlas:test_password@127.0.0.1:5432/atlas_restore \
             ATLAS_POSTGRES_URL=postgresql+asyncpg://atlas:test_password@127.0.0.1:5432/atlas_restore \
             PYTHONPATH=. python scripts/postgres_restore_drill.py --phase verify
-          # Exercise migration 0059, the legacy downgrade across 0040, and
-          # re-upgrade through 0041 as a non-superuser using Supabase's exact
-          # non-inheriting/non-SETtable control-plane membership shape.
-          PGPASSWORD=test_password psql -X -v ON_ERROR_STOP=1 -h 127.0.0.1 -U atlas -d postgres <<'SQL'
-          # The disposable PostgreSQL fixture cannot faithfully create a
-          # Supabase-managed GRANTED BY identity: stock PostgreSQL records the
-          # bootstrap role as grantor. Keep this fixture membership-free and let
-          # migration 0059 validate the exact Supabase grant when it is present.
+          # Exercise migration 0059 and the legacy downgrade/re-upgrade path
+          # as a non-superuser. The stock PostgreSQL fixture stays free of
+          # fabricated Supabase-managed GRANTED BY membership rows.
           PGPASSWORD=test_password psql -X -v ON_ERROR_STOP=1 -h 127.0.0.1 -U atlas -d postgres <<'SQL'
           DO $ensure_migration_probe_postgres$
           BEGIN
