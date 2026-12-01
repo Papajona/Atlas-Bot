@@ -461,32 +461,66 @@ def test_fill_outcomes_use_per_fill_fees_and_reversal_close_only_quantity():
 
 
 
-def test_strategy_outcome_aggregates_only_current_lifecycle_and_carries_fee_completeness():
-    partial = SimpleNamespace(
-        id=10, sequence=2, lifecycle_status="OPEN",
-        closing_notional=Decimal("100"), closing_quantity=Decimal("1"),
-        net_pnl=Decimal("0.8"), realized_pnl=Decimal("1"), fee=Decimal("0.2"),
-        fee_basis_complete=True, metadata_json="{}",
-    )
-    final = SimpleNamespace(
-        id=11, sequence=3, lifecycle_status="CLOSED",
-        closing_notional=Decimal("100"), closing_quantity=Decimal("1"),
-        net_pnl=Decimal("-1.2"), realized_pnl=Decimal("-1"), fee=Decimal("0.2"),
-        fee_basis_complete=False, metadata_json="{}",
-    )
-    old_lifecycle = SimpleNamespace(
-        id=9, sequence=1, lifecycle_status="CLOSED",
-        closing_notional=Decimal("500"), closing_quantity=Decimal("5"),
-        net_pnl=Decimal("4"), realized_pnl=Decimal("5"), fee=Decimal("1"),
-        fee_basis_complete=True, metadata_json="{}",
-    )
+def test_strategy_outcome_aggregates_only_current_lifecycle_and_carries_fee_completeness(monkeypatch):
+    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-    aggregate = execution._aggregate_completed_strategy_outcomes([partial, final])
-    assert aggregate is final
-    assert final.fee_basis_complete is False
-    metadata = json.loads(final.metadata_json)
-    assert metadata["aggregate_fee_basis_complete"] is False
-    assert old_lifecycle.lifecycle_status == "CLOSED"
+    # Keep this isolated SQLite test focused on lifecycle selection and aggregation,
+    # not the application's configured ciphertext key.
+    monkeypatch.setattr(db_module, "encrypt_text", lambda value: value)
+    monkeypatch.setattr(db_module, "decrypt_text", lambda value: value)
+
+    async def exercise():
+        engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+        try:
+            async with engine.begin() as connection:
+                await connection.run_sync(db_module.StrategyOutcome.__table__.create)
+            sessions = async_sessionmaker(engine, expire_on_commit=False)
+            async with sessions() as db:
+                old_lifecycle = db_module.StrategyOutcome(
+                    trade_id=700, strategy="test", regime="TRENDING",
+                    asset="crypto", symbol="BTC/USDT", timeframe="1h", side="BUY",
+                    closing_notional=Decimal("500"), closing_quantity=Decimal("5"),
+                    net_pnl=Decimal("4"), realized_pnl=Decimal("5"), fee=Decimal("1"),
+                    return_bps=100.0, net_return_bps=80.0,
+                    fee_basis_complete=True, lifecycle_status="CLOSED",
+                    mode="PAPER", sequence=1, metadata_json="{}",
+                )
+                partial = db_module.StrategyOutcome(
+                    trade_id=700, strategy="test", regime="TRENDING",
+                    asset="crypto", symbol="BTC/USDT", timeframe="1h", side="BUY",
+                    closing_notional=Decimal("100"), closing_quantity=Decimal("1"),
+                    net_pnl=Decimal("0.8"), realized_pnl=Decimal("1"), fee=Decimal("0.2"),
+                    return_bps=100.0, net_return_bps=80.0,
+                    fee_basis_complete=True, lifecycle_status="OPEN",
+                    mode="PAPER", sequence=2, metadata_json="{}",
+                )
+                final = db_module.StrategyOutcome(
+                    trade_id=700, strategy="test", regime="TRENDING",
+                    asset="crypto", symbol="BTC/USDT", timeframe="1h", side="BUY",
+                    closing_notional=Decimal("100"), closing_quantity=Decimal("1"),
+                    net_pnl=Decimal("-1.2"), realized_pnl=Decimal("-1"), fee=Decimal("0.2"),
+                    return_bps=-100.0, net_return_bps=None,
+                    fee_basis_complete=False, lifecycle_status="CLOSED",
+                    mode="PAPER", sequence=3, metadata_json="{}",
+                )
+                db.add_all([old_lifecycle, partial, final])
+                await db.flush()
+
+                selected = await execution._load_current_strategy_outcomes_for_close(
+                    db, trade_id=700, closing_outcome_id=final.id
+                )
+                assert {row.id for row in selected} == {partial.id, final.id}
+                assert old_lifecycle.id not in {row.id for row in selected}
+
+                aggregate = execution._aggregate_completed_strategy_outcomes(selected)
+                assert aggregate is final
+                assert final.fee_basis_complete is False
+                metadata = json.loads(final.metadata_json)
+                assert metadata["aggregate_fee_basis_complete"] is False
+        finally:
+            await engine.dispose()
+
+    asyncio.run(exercise())
 
 
 
