@@ -4082,7 +4082,10 @@ async def get_customer(
             "email_verified" in claims
             and claims.get("email_verified") is not True
         )
-        or "atlas_email_confirmed" in metadata
+        or (
+            "atlas_email_confirmed" in metadata
+            and atlas_email_confirmed is not True
+        )
     )
     name = str(metadata.get("full_name") or metadata.get("name") or "").strip()[:160]
 
