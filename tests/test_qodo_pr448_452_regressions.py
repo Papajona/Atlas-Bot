@@ -480,7 +480,10 @@ def test_conflicted_identity_quarantine_commits_without_committing_caller_writes
                     "user_metadata": {},
                 }
 
-            async def conflicting_legacy_identity(_db, _uid, _email):
+            legacy_conflict_calls = []
+
+            async def conflicting_legacy_identity(_db, auth_user_id, email):
+                legacy_conflict_calls.append((auth_user_id, email))
                 return True
 
             monkeypatch.setattr(main, "customer_claims", verified_claims)
@@ -533,6 +536,9 @@ def test_conflicted_identity_quarantine_commits_without_committing_caller_writes
                 assert unrelated is None
 
             assert auth_calls == ["auth"]
+            assert legacy_conflict_calls == [
+                ("existing-customer", "customer@example.test")
+            ]
         finally:
             await engine.dispose()
 
