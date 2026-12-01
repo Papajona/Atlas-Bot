@@ -207,3 +207,40 @@ def test_broker_bulk_cancel_failure_falls_back_to_individual_cancellations():
     assert broker.last_cancel_errors[0]["error_type"] == "TimeoutError"
     assert broker.last_cancel_errors[0]["error"] == "bulk cancel failed: bulk cancel timed out after submission"
     assert exchange.fetch_open_orders() == []
+
+
+
+def test_broker_fetch_my_trades_uses_capability_checked_adapter():
+    calls = []
+
+    class FakeExchange:
+        has = {"fetchMyTrades": True}
+
+        def fetch_my_trades(self, symbol, since, limit, params):
+            calls.append((symbol, since, limit, params))
+            return [{"id": "fill-1"}]
+
+    broker = Broker(BrokerConfig(
+        exchange_id="binance", api_key="test-key", api_secret="test-secret"
+    ))
+    broker.client = FakeExchange()
+    rows = broker.fetch_my_trades("BTC/USDT", 1234, 50, {"orderId": "order-1"})
+    assert rows == [{"id": "fill-1"}]
+    assert calls == [("BTC/USDT", 1234, 50, {"orderId": "order-1"})]
+
+
+def test_broker_fetch_my_trades_fails_closed_when_exchange_lacks_capability():
+    import pytest
+
+    class UnsupportedExchange:
+        has = {"fetchMyTrades": False}
+
+        def fetch_my_trades(self, *args, **kwargs):
+            raise AssertionError("unsupported history must not be called")
+
+    broker = Broker(BrokerConfig(
+        exchange_id="test", api_key="test-key", api_secret="test-secret"
+    ))
+    broker.client = UnsupportedExchange()
+    with pytest.raises(RuntimeError, match="does not support personal trade history"):
+        broker.fetch_my_trades("BTC/USDT")

@@ -81,7 +81,7 @@ def test_restore_revision_matches_workflow_and_operator_runbook():
     provider_verifier = Path("scripts/verify_provider_ledger_reconciliation.py").read_text(encoding="utf-8")
     verifier = Path("scripts/verify_staging_restore.py").read_text(encoding="utf-8")
     runbook = Path("RUNBOOK.md").read_text(encoding="utf-8")
-    expected = "0059_research_integrity_controls"
+    expected = "0066_live_fee_reconciliation_provenance"
 
     assert f"--expected-revision {expected}" in workflow
     assert f"--expected-revision {expected}" in reconciliation_workflow
@@ -89,15 +89,29 @@ def test_restore_revision_matches_workflow_and_operator_runbook():
     assert f'default="{expected}"' in provider_verifier
     assert f"verifies revision `{expected}`" in runbook
     assert "app.paper_staging:app" in identity_workflow
-    assert "no second project or paid branch is required" in runbook
+    assert "no additional project or paid branch is required for the staging service" in runbook
     # Same-project staging and read-only reconciliation are allowed, but a full
     # backup restore may never target the active production database.
     assert 'if [[ "$RESTORE_TARGET_KIND" == "supabase" ]]; then' in workflow
     assert '[[ "$STAGING_SUPABASE_PROJECT_REF" != "$PRODUCTION_SUPABASE_PROJECT_REF" ]]' in workflow
+    assert "STAGING_SUPABASE_PROJECT_REF: ${{ vars.ATLAS_STAGING_RESTORE_SUPABASE_PROJECT_REF }}" in workflow
+    assert "Missing ATLAS_STAGING_RESTORE_SUPABASE_PROJECT_REF" in workflow
+    assert "vars.ATLAS_STAGING_SUPABASE_PROJECT_REF" not in workflow
     assert '[[ "$STAGING_SUPABASE_PROJECT_REF" != "$PRODUCTION_SUPABASE_PROJECT_REF" ]]' not in identity_workflow
     assert '[[ "$STAGING_SUPABASE_PROJECT_REF" != "$PRODUCTION_SUPABASE_PROJECT_REF" ]]' not in reconciliation_workflow
-    assert "restore audit target" in runbook
-    assert "The current Free single-project setup has no verified separate restore target" in runbook
+    assert "Recovery targets and restore certification" in runbook
+    assert "Supabase Free projects do not receive automatic scheduled database backups" in runbook
+    assert "restore-to-new-project flow requires a paid plan" in runbook
+    assert "### Recovery targets and restore certification" in runbook
+    assert runbook.count("### Webhook-event retention policy and safe execution") == 1
+    assert runbook.index("### Recovery targets and restore certification") < runbook.index("Once the bucket retention policy is locked")
+    assert "The separate Free-tier project `atlas-recovery-temp` (`jhnrfcapvoloybevujzi`) now exists" in runbook
+    assert "not a verified restore target" in runbook
+    assert "provider-generated restore-operation evidence" in runbook
+    assert "manual SQL import or the project" in runbook
+    assert "Do not treat a manual SQL import as a provider restore operation" in runbook
+    assert "Do not treat the existing manual SQL import as a provider restore operation" not in runbook
+    assert "The current Free single-project setup has no verified separate restore target" not in runbook
     assert "full restore certification" in runbook
     assert "SOURCE_SUPABASE_PROJECT_REF: ${{ inputs.source_supabase_project_ref }}" in workflow
     assert "verify_cloud_sql_supabase_source_provenance.py" in workflow
@@ -1561,3 +1575,13 @@ def test_cloud_sql_dump_accepts_quoted_column_named_set_config_with_parenthesize
         encoding="utf-8",
     )
     assert inspect_import_dump(dump)["status"] == "PASS"
+
+
+
+def test_restore_runbook_has_one_authoritative_executor_audit_and_payout_sequence():
+    runbook = Path("RUNBOOK.md").read_text(encoding="utf-8")
+    assert runbook.count("The executor verifies the source object's generation, provider checksum, Supabase log correlation and locked retention") == 1
+    assert runbook.count("After the Supabase backup restore or the Cloud SQL post-import migration/schema steps, run `Audit restored staging database` manually from `main`.") == 1
+    assert runbook.count("For payout statement matching, upload a provider-generated, appropriately filtered CSV") == 1
+    assert runbook.count("Revision `0059_research_integrity_controls` originally creates the internal `atlas_ledger_trigger_owner`") == 1
+    assert runbook.index("1. Record the original Supabase source project/database") < runbook.index("5. Apply the repository Alembic chain with")

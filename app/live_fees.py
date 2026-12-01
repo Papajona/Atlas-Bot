@@ -10,7 +10,12 @@ from __future__ import annotations
 from typing import Any
 from decimal import Decimal, localcontext
 
-EXACT, CONVERTED, ESTIMATED = "exact", "converted", "estimated"
+EXACT, CONVERTED, ESTIMATED, UNVERIFIED = "exact", "converted", "estimated", "unverified"
+
+
+def fee_quality_is_verified(quality: str | None) -> bool:
+    """Only exchange-reported fees (or their deterministic quote conversion) are verified."""
+    return quality in {EXACT, CONVERTED}
 
 
 def split_symbol(symbol: str) -> tuple[str, str]:
@@ -18,6 +23,9 @@ def split_symbol(symbol: str) -> tuple[str, str]:
     pair = str(symbol or "").split(":", 1)[0]
     if "/" in pair:
         base, quote = pair.split("/", 1)
+        return base.strip().upper(), quote.strip().upper()
+    if pair.count("_") == 1:
+        base, quote = pair.split("_", 1)
         return base.strip().upper(), quote.strip().upper()
     return pair.strip().upper(), ""
 
@@ -76,18 +84,26 @@ def extract_order_fee_quote_decimal(
             quality = ESTIMATED
             continue
         if cost <= 0:
-            # Negative provider values are maker rebates; do not credit them.
+            # Zero-cost records and negative maker rebates carry no customer charge;
+            # their missing denomination must not poison otherwise verified fees.
+            continue
+        if not cur:
+            note = "exchange fee currency missing; customer charge withheld pending reconciliation"
+            quality = UNVERIFIED
             continue
         with localcontext() as context:
             context.prec = 50
-            if cur == quote or (not cur and quote):
+            if cur == quote:
                 total = total + cost
             elif cur == base:
                 total = total + cost * fill_price_d
                 quality = CONVERTED if quality == EXACT else quality
             else:
-                note = f"fee currency {cur or '?'} cannot be priced in {quote or '?'}"
-                quality = ESTIMATED
+                note = f"fee currency {cur} cannot be priced in {quote or '?'}; customer charge withheld pending reconciliation"
+                quality = UNVERIFIED
+    if quality == UNVERIFIED:
+        # Do not convert a reported non-quote amount into an estimated quote charge.
+        return total, UNVERIFIED, note
     if quality == ESTIMATED or not entries or malformed_fee_records:
         try:
             bps = Decimal(str(fallback_taker_bps))
