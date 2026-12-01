@@ -30,7 +30,7 @@ TEXT_SUFFIXES = {
     ".dockerignore", ".conf", ".cfg", ".lock", ".patch",
 }
 SCANNED_TEXT_FILENAMES = {".dockerignore", "Makefile", "Procfile"}
-ASSIGNMENT = re.compile(r"""(?i)(?<![A-Za-z0-9_])["']?(?P<key>(?:[A-Za-z_][A-Za-z0-9_]*\.)*(?:[A-Za-z_][A-Za-z0-9_]*_)?(?:api[_-]?key|api[_-]?secret|secret[_-]?key|private[_-]?key|encryption[_-]?key|signing[_-]?key|service[_-]?role[_-]?key|password|token|mnemonic|seed|seed[_-]?phrase|recovery[_-]?phrase))["']?\s*[:=]\s*["']?(?P<value>[A-Za-z0-9_+/=.-]{20,})""")
+ASSIGNMENT = re.compile(r"""(?i)(?<![A-Za-z0-9_])["']?(?P<key>(?:[A-Za-z_][A-Za-z0-9_]*\.)*(?:[A-Za-z0-9]+[_-])*(?:api[_-]?key|api[_-]?secret|secret[_-]?key|private[_-]?key|encryption[_-]?key|signing[_-]?key|service[_-]?role[_-]?key|password|token|mnemonic|seed|seed[_-]?phrase|recovery[_-]?phrase))["']?\s*[:=]\s*["']?(?P<value>[A-Za-z0-9_+/=.-]{20,})""")
 SOURCE_CODE_SUFFIXES = {
     ".py", ".js", ".ts", ".tsx", ".mjs", ".cjs", ".java", ".kt", ".sh", ".bash"
 }
@@ -146,10 +146,17 @@ def _contains_unapproved_private_key_material(value: str) -> bool:
 
 
 def _is_helper_call(value: str, remainder: str) -> bool:
-    """Recognize a call expression without exempting a literal with a parenthesized note."""
+    """Recognize ordinary code calls without exempting long token-like literals."""
     if not (HELPER_IDENTIFIER.fullmatch(value) or CODE_ATTRIBUTE.fullmatch(value)):
         return False
-    if not remainder.startswith("("):
+    code_identifier = (
+        len(value) < 20
+        or "_" in value
+        or "." in value
+        or re.fullmatch(r"[a-z][a-z0-9]*(?:[A-Z][a-z][A-Za-z0-9]*)+", value) is not None
+        or re.fullmatch(r"[A-Z][a-z][A-Za-z0-9]*(?:[A-Z][a-z][A-Za-z0-9]*)*", value) is not None
+    )
+    if not code_identifier or not remainder.startswith("("):
         return False
     arguments = remainder[1:].lstrip()
     if not arguments or arguments.startswith(")"):
