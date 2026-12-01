@@ -332,6 +332,7 @@ def test_customer_identity_backfill_does_not_fetch_auth_for_blank_display_name_o
     assert "jwt_email_missing" in customer
     assert "or profile is None" in customer
     assert "not str(profile.email or" in customer
+    assert "await _legacy_customer_email_conflict(db, uid, email)" in customer
     assert "profile.status = \"PENDING_IDENTITY_REVIEW\"" not in customer
     assert "profile.identity_review_required = identity_review_required" in customer
     assert "profile.status = \"ACTIVE\"" not in customer
