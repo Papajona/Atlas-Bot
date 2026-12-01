@@ -28,7 +28,10 @@ def test_customer_profile_backfill_encrypts_auth_pii_and_checks_legacy_identity(
     assert "profile.email = email" in block
     assert "profile.display_name = name" in block
     assert "PENDING_IDENTITY_REVIEW" in block
-    assert 'jwt_email_unconfirmed = "email_confirmed_at" in claims and not bool(claims.get("email_confirmed_at"))' in block
+    assert 'jwt_email_unconfirmed = (' in block
+    assert '"email_confirmed_at" in claims' in block
+    assert '"email_verified" in claims' in block
+    assert 'claims.get("email_verified") is not True' in block
     normalized_block = " ".join(block.split())
     assert 'needs_auth_identity = ( jwt_email_unconfirmed or profile is None or not str(profile.email or "").strip() )' in normalized_block
     assert "await _has_unmapped_legacy_customer_profile(db, uid)" in block
@@ -578,7 +581,10 @@ def test_customer_identity_backfill_avoids_name_only_auth_and_persists_review_qu
         source.index("def _funding_signature_valid")
     ]
     assert "not str(profile.display_name or" not in customer
-    assert 'jwt_email_unconfirmed = "email_confirmed_at" in claims and not bool(claims.get("email_confirmed_at"))' in customer
+    assert 'jwt_email_unconfirmed = (' in customer
+    assert '"email_confirmed_at" in claims' in customer
+    assert '"email_verified" in claims' in customer
+    assert 'claims.get("email_verified") is not True' in customer
     normalized_customer = " ".join(customer.split())
     assert 'needs_auth_identity = ( jwt_email_unconfirmed or profile is None or not str(profile.email or "").strip() )' in normalized_customer
     quarantine = source[
@@ -1188,6 +1194,74 @@ def test_customer_auth_reuses_persisted_email_when_jwt_omits_email(monkeypatch):
     assert returned.email == "stored@example.test"
     assert auth_calls == []
     assert compared_emails == []
+
+
+@pytest.mark.parametrize(
+    "confirmation_claim",
+    [
+        pytest.param(("email_confirmed_at", None), id="null-email-confirmed-at"),
+        pytest.param(("email_verified", False), id="false-email-verified"),
+    ],
+)
+def test_customer_auth_rechecks_existing_profile_for_explicit_unconfirmed_jwt_claim(
+    monkeypatch, confirmation_claim
+):
+    from fastapi import HTTPException
+
+    profile = SimpleNamespace(
+        id=904,
+        auth_user_id="existing-unconfirmed-customer",
+        email="stored@example.test",
+        display_name="Existing Customer",
+        status="ACTIVE",
+    )
+
+    class Result:
+        def scalar_one_or_none(self):
+            return profile
+
+    class Database:
+        async def execute(self, _statement):
+            return Result()
+
+        async def flush(self):
+            return None
+
+    auth_calls = []
+
+    async def claims_with_unconfirmed_email(_authorization, *, require_aal2=True):
+        claim_name, claim_value = confirmation_claim
+        return {
+            "sub": "existing-unconfirmed-customer",
+            "email": "stored@example.test",
+            claim_name: claim_value,
+            "user_metadata": {"full_name": "Existing Customer"},
+        }
+
+    async def unconfirmed_auth_user(token):
+        auth_calls.append(token)
+        return {
+            "id": "existing-unconfirmed-customer",
+            "email": "stored@example.test",
+            "email_confirmed_at": None,
+            "user_metadata": {},
+        }
+
+    monkeypatch.setattr(main, "customer_claims", claims_with_unconfirmed_email)
+    monkeypatch.setattr(main, "_supabase_user", unconfirmed_auth_user)
+
+    with pytest.raises(HTTPException) as raised:
+        asyncio.run(
+            main.get_customer(
+                "Bearer unconfirmed-token",
+                Database(),
+                require_aal2=False,
+            )
+        )
+
+    assert raised.value.status_code == 403
+    assert raised.value.detail == "A confirmed email address is required"
+    assert auth_calls == ["unconfirmed-token"]
 
 def test_customer_uuid_predicates_share_the_sqlite_index_pattern():
     assert _UUID_AUTH_REFERENCE_PATTERN == _IDENTITY_UUID_AUTH_REFERENCE_PATTERN
