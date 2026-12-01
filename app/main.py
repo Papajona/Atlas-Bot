@@ -4066,9 +4066,10 @@ async def get_customer(
     # Supabase access tokens on legacy projects may omit the optional
     # confirmation claims. For an already-provisioned profile with a non-empty
     # signed JWT email, that omission preserves the legacy fast path. Explicit
-    # negative claims (or a user-editable confirmation lookalike) are never
-    # trusted and force a current Auth lookup. A missing JWT email is handled
-    # separately below and cannot be masked by persisted profile PII.
+    # negative signed claims force a current Auth lookup. User-editable metadata
+    # is never trusted; it cannot override a positive server-managed claim and,
+    # without one, also forces a current Auth lookup. A missing JWT email is
+    # handled separately below and cannot be masked by persisted profile PII.
     jwt_email_unconfirmed = (
         (
             "atlas_email_confirmed" in token_app_metadata
