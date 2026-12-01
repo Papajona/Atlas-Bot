@@ -1280,10 +1280,11 @@ def test_customer_auth_reuses_persisted_email_when_optional_jwt_claim_is_absent(
 
     assert claims["sub"] == "existing-customer"
     assert returned is profile
-    assert auth_calls == []
-    # Active profiles with a persisted email intentionally skip the legacy
-    # conflict probe; per-identity quarantine applies only to pending identities
-    # or when an Auth-backed backfill is required.
+    # A missing signed JWT email must be checked against the current Auth
+    # record even when the profile already has a persisted email.
+    assert auth_calls == ["verified-token"]
+    # Existing profiles with their own stored email do not need the legacy
+    # duplicate-email probe after the current Auth identity is confirmed.
     assert compared_emails == []
     assert returned.email == "stored@example.test"
 
