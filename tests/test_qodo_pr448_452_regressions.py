@@ -711,7 +711,7 @@ def test_established_customer_bot_ignores_unrelated_blank_legacy_email_but_block
     )) is False
 
 
-def test_customer_auth_rechecks_existing_profile_for_explicit_unconfirmed_jwt_claims(
+def test_customer_auth_requires_current_confirmation_when_claims_are_missing_or_negative(
     monkeypatch,
 ):
     import pytest
@@ -756,7 +756,7 @@ def test_customer_auth_rechecks_existing_profile_for_explicit_unconfirmed_jwt_cl
             token_claims = {
                 "sub": "existing-unconfirmed-customer",
                 "email": "stored@example.test",
-                "user_metadata": {"full_name": "Existing Customer"},
+                "user_metadata": {"full_name": "Existing Customer", "atlas_email_confirmed": True},
             }
             if claim_name is not None:
                 token_claims[claim_name] = claim_value
@@ -768,7 +768,7 @@ def test_customer_auth_rechecks_existing_profile_for_explicit_unconfirmed_jwt_cl
                 "id": "existing-unconfirmed-customer",
                 "email": "stored@example.test",
                 "email_confirmed_at": None,
-                "user_metadata": {},
+                "user_metadata": {"atlas_email_confirmed": True},
             }
 
         monkeypatch.setattr(main, "customer_claims", claims_with_explicit_unconfirmed_email)
@@ -848,3 +848,76 @@ def test_customer_auth_rechecks_empty_jwt_email_even_when_profile_has_persisted_
     assert raised.value.status_code == 403
     assert raised.value.detail == "A confirmed email address is required"
     assert auth_calls == ["verified-token"]
+
+def test_customer_auth_uses_server_signed_app_metadata_confirmation_claim(monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+    from app import main
+
+    profile = SimpleNamespace(
+        id=907,
+        auth_user_id="server-confirmed-customer",
+        email="confirmed@example.test",
+        display_name="Confirmed Customer",
+        status="ACTIVE",
+        identity_review_required=False,
+    )
+
+    class Result:
+        def scalar_one_or_none(self):
+            return profile
+
+    class Database:
+        async def execute(self, _statement):
+            return Result()
+
+        async def flush(self):
+            return None
+
+    async def server_confirmed_claims(_authorization, *, require_aal2=True):
+        return {
+            "sub": "server-confirmed-customer",
+            "email": "confirmed@example.test",
+            "app_metadata": {"atlas_email_confirmed": True},
+            # User-editable metadata is deliberately not the trust source.
+            "user_metadata": {"atlas_email_confirmed": False},
+        }
+
+    async def unexpected_auth_lookup(_token):
+        raise AssertionError("server-signed confirmation must preserve the customer fast path")
+
+    async def no_legacy_conflict(_db, _uid, _email):
+        return False
+
+    async def ensure_subscription(_db, _profile):
+        return None
+
+    monkeypatch.setattr(main, "customer_claims", server_confirmed_claims)
+    monkeypatch.setattr(main, "_supabase_user", unexpected_auth_lookup)
+    monkeypatch.setattr(main, "_legacy_customer_email_conflict", no_legacy_conflict)
+    monkeypatch.setattr(main, "_ensure_customer_subscription", ensure_subscription)
+
+    returned, claims = asyncio.run(
+        main.get_customer(
+            "Bearer server-confirmed-token",
+            Database(),
+            require_aal2=False,
+        )
+    )
+
+    assert returned is profile
+    assert claims["app_metadata"]["atlas_email_confirmed"] is True
+
+
+def test_email_confirmation_claim_migration_uses_only_supabase_auth_state():
+    migration = (
+        ROOT / "supabase" / "migrations" /
+        "20261201000000_atlas_email_confirmation_claim.sql"
+    ).read_text(encoding="utf-8")
+
+    assert "ON auth.users" in migration
+    assert "NEW.email_confirmed_at IS NOT NULL" in migration
+    assert "NEW.raw_app_meta_data" in migration
+    assert "'{atlas_email_confirmed}'" in migration
+    assert "UPDATE auth.users" in migration
+    assert "raw_user_meta_data" not in migration
