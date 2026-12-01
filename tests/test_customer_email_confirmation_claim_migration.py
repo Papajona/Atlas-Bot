@@ -55,7 +55,72 @@ async def test_auth_confirmation_claim_tracks_only_auth_users_confirmation_state
                     )
                     """
                 )
-                await connection.exec_driver_sql(migration)
+
+                # Simulate a user created before this migration. The JSON string
+                # "true" must be repaired to a JSON boolean by the migration
+                # backfill, while unrelated server metadata remains untouched.
+                await connection.execute(
+                    text(
+                        """
+                        INSERT INTO auth.users
+                            (id, email_confirmed_at, raw_app_meta_data, raw_user_meta_data)
+                        VALUES
+                            (
+                                :id,
+                                TIMESTAMPTZ '2026-12-01 00:00:00+00',
+                                CAST(:app_meta AS jsonb),
+                                CAST(:user_meta AS jsonb)
+                            )
+                        """
+                    ),
+                    {
+                        "id": "0b4b5290-614e-47e5-95e9-b6a197f1d003",
+                        "app_meta": json.dumps(
+                            {
+                                "atlas_email_confirmed": "true",
+                                "preserved_server_field": "keep-me",
+                            }
+                        ),
+                        "user_meta": json.dumps({}),
+                    },
+                )
+
+                # asyncpg's prepared-statement protocol rejects a multi-command
+                # migration script. Execute it on the same driver connection so
+                # SQLAlchemy's enclosing transaction retains the rollback boundary.
+                raw_connection = await connection.get_raw_connection()
+                await raw_connection.driver_connection.execute(migration)
+
+                legacy_claim_type = await connection.scalar(
+                    text(
+                        """
+                        SELECT jsonb_typeof(raw_app_meta_data -> 'atlas_email_confirmed')
+                        FROM auth.users
+                        WHERE id = '0b4b5290-614e-47e5-95e9-b6a197f1d003'
+                        """
+                    )
+                )
+                legacy_claim = await connection.scalar(
+                    text(
+                        """
+                        SELECT raw_app_meta_data -> 'atlas_email_confirmed' = 'true'::jsonb
+                        FROM auth.users
+                        WHERE id = '0b4b5290-614e-47e5-95e9-b6a197f1d003'
+                        """
+                    )
+                )
+                preserved_metadata = await connection.scalar(
+                    text(
+                        """
+                        SELECT raw_app_meta_data ->> 'preserved_server_field'
+                        FROM auth.users
+                        WHERE id = '0b4b5290-614e-47e5-95e9-b6a197f1d003'
+                        """
+                    )
+                )
+                assert legacy_claim_type == "boolean"
+                assert legacy_claim is True
+                assert preserved_metadata == "keep-me"
 
                 await connection.execute(
                     text(
@@ -124,7 +189,7 @@ async def test_auth_confirmation_claim_tracks_only_auth_users_confirmation_state
                         WHERE id = '0b4b5290-614e-47e5-95e9-b6a197f1d001'
                         """
                     ),
-                    {"spoofed_app_meta": json.dumps({"atlas_email_confirmed": True})},
+                    { "spoofed_app_meta": json.dumps({"atlas_email_confirmed": True}) },
                 )
                 after_spoof_claim = await connection.scalar(
                     text(
