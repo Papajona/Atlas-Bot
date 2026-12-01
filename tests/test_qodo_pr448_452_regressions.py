@@ -25,7 +25,8 @@ def test_customer_profile_backfill_encrypts_auth_pii_and_checks_legacy_identity(
     assert "PENDING_IDENTITY_REVIEW" in block
     assert '"email_confirmed_at" in claims' in block
     assert 'and not bool(claims.get("email_confirmed_at"))' in block
-    assert '"email_verified") is True' not in block
+    assert 'claims.get("email_verified") is True' in block
+    assert 'not (' in block
     assert "needs_auth_identity = (" in block
     assert "or profile is None" in block
     assert "await _has_unmapped_legacy_customer_profile(db, uid)" in block
