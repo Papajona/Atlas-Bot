@@ -249,6 +249,7 @@ def test_customer_auth_rechecks_existing_profile_for_explicit_unconfirmed_jwt_cl
     for claim_name, claim_value in (
         ("email_confirmed_at", None),
         ("email_verified", False),
+        (None, None),
     ):
         profile = SimpleNamespace(
             id=905,
@@ -262,12 +263,14 @@ def test_customer_auth_rechecks_existing_profile_for_explicit_unconfirmed_jwt_cl
         async def claims_with_explicit_unconfirmed_email(
             _authorization, *, require_aal2=True
         ):
-            return {
+            token_claims = {
                 "sub": "existing-unconfirmed-customer",
                 "email": "stored@example.test",
-                claim_name: claim_value,
                 "user_metadata": {"full_name": "Existing Customer"},
             }
+            if claim_name is not None:
+                token_claims[claim_name] = claim_value
+            return token_claims
 
         async def unconfirmed_auth_user(token):
             auth_calls.append(token)
