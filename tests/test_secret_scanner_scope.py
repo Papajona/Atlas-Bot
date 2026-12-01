@@ -72,6 +72,37 @@ def test_secret_scanner_detects_makefile_target_specific_credentials(tmp_path, m
     assert any("Makefile:2: seed/private-key assignment" in item for item in findings)
 
 
+def test_secret_scanner_detects_credentials_in_yaml_name_value_lists(tmp_path, monkeypatch):
+    credential_token_name = "API_" + "TOKEN"
+    credential_password_name = "DATABASE_" + "PASSWORD"
+    credential_private_name = "PRIVATE_" + "KEY"
+    token_value = "qZ7mP2xR8vN4" + "kL9sT5yW3uJ6cA0dF1hG"
+    password_value = "a4V8n2K6p9Q3" + "x7M1r5T0w4Y8b2C6d9F3"
+    private_value = "0123456789abcdef" + "0123456789abcdef"
+    secret_reference = "$" + "{{ secrets.DATABASE_PASSWORD }}"
+    document = (
+        "env:\\n"
+        "  - name: " + credential_token_name + "\\n"
+        "    value: " + token_value + "\\n"
+        "  - name: FEATURE_FLAG\\n"
+        "    value: enabled\\n"
+        "  - name: " + credential_password_name + "\\n"
+        "    value: " + secret_reference + "\\n"
+        "credentials:\\n"
+        "  - key: " + credential_private_name + "\\n"
+        "    value: " + private_value + "\\n"
+    )
+    (tmp_path / "credential-lists.yml").write_text(document, encoding="utf-8")
+    monkeypatch.setattr(check_no_secrets, "ROOT", tmp_path)
+
+    findings = check_no_secrets.scan()
+
+    assert any("credential-lists.yml:2: seed/private-key assignment" in item for item in findings)
+    assert any("credential-lists.yml:8: seed/private-key assignment" in item for item in findings)
+    assert not any("credential-lists.yml:4:" in item for item in findings)
+    assert not any("credential-lists.yml:6:" in item for item in findings)
+
+
 def test_secret_scanner_detects_credentials_in_docs_android_and_private_key_files(
     tmp_path, monkeypatch
 ):
