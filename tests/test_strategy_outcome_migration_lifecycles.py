@@ -299,3 +299,75 @@ def test_unreused_order_ids_remain_eligible_for_reconciliation():
     assert MIGRATION["_cross_role_reused_order_ids"](
         role_rows, {100, 200, 300, 400}
     ) == set()
+
+
+
+def test_legacy_blanket_closed_rows_do_not_merge_an_earlier_lifecycle_into_latest_episode():
+    # The first 5-unit close belongs to a previous position. The later episode
+    # opened 10 units, but one zero-PnL 5-unit close is missing from its history.
+    # Combined legacy rows misleadingly total 10 and used to pass the quantity check.
+    rows = [
+        {
+            "trade_id": 7,
+            "closing_trade_id": 10,
+            "sequence": 1,
+            "lifecycle_status": "CLOSED",
+            "created_at": "2026-01-01T09:00:00+00:00",
+        },
+        {
+            "trade_id": 7,
+            "closing_trade_id": 20,
+            "sequence": 2,
+            "lifecycle_status": "CLOSED",
+            "created_at": "2026-01-03T09:00:00+00:00",
+        },
+    ]
+    source_trades = {
+        10: {"id": 10, "filled_quantity": "5"},
+        20: {"id": 20, "filled_quantity": "5"},
+    }
+    latest_episode = {
+        "entry_quantity": "10",
+        "status": "COMPLETED",
+        "entry_at": "2026-01-02T09:00:00+00:00",
+        "exit_at": "2026-01-04T09:00:00+00:00",
+        "closing_trade_id": 20,
+    }
+
+    assert MIGRATION["_legacy_closed_rows_are_one_lifecycle"](
+        rows, source_trades, {7: latest_episode}
+    ) is False
+
+
+def test_legacy_blanket_closed_rows_merge_only_inside_matching_episode_window():
+    rows = [
+        {
+            "trade_id": 7,
+            "closing_trade_id": 10,
+            "sequence": 1,
+            "lifecycle_status": "CLOSED",
+            "created_at": "2026-01-02T10:00:00+00:00",
+        },
+        {
+            "trade_id": 7,
+            "closing_trade_id": 20,
+            "sequence": 2,
+            "lifecycle_status": "CLOSED",
+            "created_at": "2026-01-03T10:00:00+00:00",
+        },
+    ]
+    source_trades = {
+        10: {"id": 10, "filled_quantity": "5"},
+        20: {"id": 20, "filled_quantity": "5"},
+    }
+    episode = {
+        "entry_quantity": "10",
+        "status": "COMPLETED",
+        "entry_at": "2026-01-02T09:00:00+00:00",
+        "exit_at": "2026-01-03T10:00:00+00:00",
+        "closing_trade_id": 20,
+    }
+
+    assert MIGRATION["_legacy_closed_rows_are_one_lifecycle"](
+        rows, source_trades, {7: episode}
+    ) is True
