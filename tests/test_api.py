@@ -98,7 +98,107 @@ def test_existing_active_profile_email_backfill_rejects_unconfirmed_auth_email(m
     assert "confirmed email" in raised.value.detail.lower()
 
 
-def test_active_profile_with_persisted_email_does_not_trigger_auth_backfill(monkeypatch):
+
+def test_active_profile_with_missing_jwt_email_requires_confirmed_auth_identity(monkeypatch):
+    auth_id = "11111111-2222-4333-8444-555555555555"
+    profile = SimpleNamespace(
+        auth_user_id=auth_id,
+        email="existing@example.test",
+        display_name="Existing customer",
+        status="ACTIVE",
+    )
+    db = _CustomerIdentityDatabase(profile)
+    auth_calls = []
+    identity_checks = []
+
+    async def claims_without_email(_authorization, *, require_aal2=True):
+        return {"sub": auth_id, "email": ""}
+
+    async def confirmed_auth_user(token):
+        auth_calls.append(token)
+        return {
+            "id": auth_id,
+            "email": "confirmed@example.test",
+            "email_confirmed_at": "2026-12-01T00:00:00Z",
+            "user_metadata": {},
+        }
+
+    async def legacy_email_conflict(_db, uid, email):
+        identity_checks.append((uid, email))
+        return False
+
+    async def ensure_subscription(_db, _profile):
+        return None
+
+    monkeypatch.setattr(main_module, "customer_claims", claims_without_email)
+    monkeypatch.setattr(main_module, "_supabase_user", confirmed_auth_user)
+    monkeypatch.setattr(main_module, "_bearer_token", lambda _authorization: "test-token")
+    monkeypatch.setattr(main_module, "_legacy_customer_email_conflict", legacy_email_conflict)
+    monkeypatch.setattr(main_module, "_ensure_customer_subscription", ensure_subscription)
+
+    returned_profile, _claims = asyncio.run(
+        main_module.get_customer("Bearer test-token", db)
+    )
+
+    assert returned_profile is profile
+    assert auth_calls == ["test-token"]
+    # The current Auth email, not the stale persisted profile email, is checked.
+    assert identity_checks == [(auth_id, "confirmed@example.test")]
+
+
+@pytest.mark.parametrize(
+    "negative_claims",
+    [
+        {"email_confirmed_at": None},
+        {"email_verified": False},
+        {"app_metadata": {"atlas_email_confirmed": False}},
+        {"user_metadata": {"atlas_email_confirmed": True}},
+    ],
+)
+def test_active_profile_rechecks_auth_for_missing_or_negative_confirmation_claims(
+    monkeypatch, negative_claims
+):
+    auth_id = "11111111-2222-4333-8444-555555555555"
+    profile = SimpleNamespace(
+        auth_user_id=auth_id,
+        email="existing@example.test",
+        display_name="Existing customer",
+        status="ACTIVE",
+    )
+    db = _CustomerIdentityDatabase(profile)
+    auth_calls = []
+
+    async def claims_with_untrusted_confirmation(_authorization, *, require_aal2=True):
+        return {
+            "sub": auth_id,
+            "email": "existing@example.test",
+            **negative_claims,
+        }
+
+    async def unconfirmed_auth_user(token):
+        auth_calls.append(token)
+        return {
+            "id": auth_id,
+            "email": "existing@example.test",
+            "email_confirmed_at": None,
+            "user_metadata": {},
+        }
+
+    monkeypatch.setattr(main_module, "customer_claims", claims_with_untrusted_confirmation)
+    monkeypatch.setattr(main_module, "_supabase_user", unconfirmed_auth_user)
+    monkeypatch.setattr(main_module, "_bearer_token", lambda _authorization: "test-token")
+
+    with pytest.raises(HTTPException) as raised:
+        asyncio.run(main_module.get_customer("Bearer test-token", db))
+
+    assert raised.value.status_code == 403
+    assert "confirmed email" in raised.value.detail.lower()
+    assert auth_calls == ["test-token"]
+
+
+def test_active_profile_with_positive_server_confirmation_claim_keeps_auth_fast_path(
+    monkeypatch,
+):
     auth_id = "11111111-2222-4333-8444-555555555555"
     profile = SimpleNamespace(
         auth_user_id=auth_id,
@@ -108,21 +208,27 @@ def test_active_profile_with_persisted_email_does_not_trigger_auth_backfill(monk
     )
     db = _CustomerIdentityDatabase(profile)
 
-    async def verified_claims(_authorization, *, require_aal2=True):
-        return {"sub": auth_id, "email": ""}
+    async def confirmed_claims(_authorization, *, require_aal2=True):
+        return {
+            "sub": auth_id,
+            "email": "existing@example.test",
+            "app_metadata": {"atlas_email_confirmed": True},
+            "user_metadata": {"atlas_email_confirmed": False},
+        }
 
     async def unexpected_auth_call(_token):
-        pytest.fail("an active profile with a stored email must not require an Auth backfill")
+        pytest.fail("a positively signed server confirmation claim should use the fast path")
 
     async def ensure_subscription(_db, _profile):
         return None
 
-    monkeypatch.setattr(main_module, "customer_claims", verified_claims)
+    monkeypatch.setattr(main_module, "customer_claims", confirmed_claims)
     monkeypatch.setattr(main_module, "_supabase_user", unexpected_auth_call)
     monkeypatch.setattr(main_module, "_ensure_customer_subscription", ensure_subscription)
 
-    returned_profile, _claims = asyncio.run(
+    returned_profile, claims = asyncio.run(
         main_module.get_customer("Bearer test-token", db)
     )
 
     assert returned_profile is profile
+    assert claims["app_metadata"]["atlas_email_confirmed"] is True
