@@ -4059,14 +4059,26 @@ async def get_customer(
     # An absent optional claim is not an explicit unconfirmed state: existing
     # profiles can safely reuse their persisted email without an Auth round-trip.
     # Recheck only when the JWT explicitly carries a falsy confirmation claim.
+    # A JWT fast path is allowed only with positive signed confirmation
+    # evidence. Missing optional claims are not proof of a confirmed address;
+    # explicit negative claims always force a current Auth lookup.
     jwt_email_unconfirmed = (
-        (
-            "email_confirmed_at" in claims
-            and not bool(claims.get("email_confirmed_at"))
+        not (
+            (
+                "email_confirmed_at" in claims
+                and bool(claims.get("email_confirmed_at"))
+            )
+            or claims.get("email_verified") is True
         )
         or (
-            "email_verified" in claims
-            and claims.get("email_verified") is not True
+            (
+                "email_confirmed_at" in claims
+                and not bool(claims.get("email_confirmed_at"))
+            )
+            or (
+                "email_verified" in claims
+                and claims.get("email_verified") is not True
+            )
         )
     )
     metadata = claims.get("user_metadata") if isinstance(claims.get("user_metadata"), dict) else {}
