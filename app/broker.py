@@ -183,6 +183,25 @@ class Broker:
                 return []
             return c.fetch_orders(symbol) if symbol else c.fetch_orders()
 
+    def fetch_my_trades(
+        self,
+        symbol: str | None = None,
+        since: int | None = None,
+        limit: int | None = None,
+        params: dict[str, Any] | None = None,
+    ) -> list[dict[str, Any]]:
+        """Fetch exchange fill history used to reconcile withheld cumulative fees."""
+        with self._read_lock:
+            c = self._c()
+            if not c.has.get("fetchMyTrades"):
+                return []
+            rows = c.fetch_my_trades(symbol, since, limit, params or {})
+            if not isinstance(rows, list):
+                raise RuntimeError(
+                    f"{self.config.exchange_id} returned malformed trade-history data"
+                )
+            return rows
+
     def fetch_balance(self) -> dict[str, Any]:
         with self._read_lock:
             return self._c().fetch_balance()

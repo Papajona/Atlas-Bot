@@ -1,5 +1,7 @@
 import json
 
+import pytest
+
 from scripts import check_no_secrets
 
 
@@ -10,6 +12,102 @@ def test_secret_scanner_covers_docs_android_resources_and_key_files():
         ".html", ".css", ".sql", ".pem", ".key", ".crt",
     }
     assert expected <= check_no_secrets.TEXT_SUFFIXES
+
+
+def test_secret_scanner_allows_github_secret_references_but_flags_literal_values(
+    tmp_path, monkeypatch
+):
+    reference = "$" + "{{ secrets." + "PAYMENTS_API_TOKEN }}"
+    password_reference = "$" + "{{ secrets." + "DATABASE_PASSWORD }}"
+    private_key_reference = "$" + "{{ secrets." + "RELEASE_PRIVATE_KEY }}"
+    hardcoded_token = "qZ7mP2xR8vN4" + "kL9sT5yW3uJ6cA0dF1hG"
+    workflow = (
+        "API_TOKEN: " + reference + "\n"
+        + "PASSWORD: " + password_reference + "\n"
+        + "PRIVATE_" + "KEY: " + private_key_reference + "\n"
+        + "BACKUP_API_TOKEN: " + hardcoded_token + "\n"
+    )
+    (tmp_path / "workflow.yml").write_text(workflow, encoding="utf-8")
+    monkeypatch.setattr(check_no_secrets, "ROOT", tmp_path)
+
+    findings = check_no_secrets.scan()
+
+    assert findings == ["workflow.yml:4: seed/private-key assignment"]
+
+
+def test_secret_scanner_detects_dockerfile_and_procfile_credentials(tmp_path, monkeypatch):
+    secret = "qZ7mP2xR8vN4kL9sT5yW3uJ6cA0dF1hG"
+    dockerfile = tmp_path / "Dockerfile"
+    dockerfile.write_text(
+        "ARG " + "API_" + "KEY=" + secret + "\n"
+        + "ENV " + "PRIVATE_" + "KEY=" + secret + "\n",
+        encoding="utf-8",
+    )
+    procfile = tmp_path / "Procfile"
+    procfile.write_text(
+        "web: " + "ADMIN_" + "TOKEN=" + secret + "\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(check_no_secrets, "ROOT", tmp_path)
+
+    findings = check_no_secrets.scan()
+
+    assert any("Dockerfile:1: credential-like assignment" in item for item in findings)
+    assert any("Dockerfile:2: seed/private-key assignment" in item for item in findings)
+    assert any("Procfile:1: credential-like assignment" in item for item in findings)
+
+
+def test_secret_scanner_detects_makefile_target_specific_credentials(tmp_path, monkeypatch):
+    secret = "qZ7mP2xR8vN4kL9sT5yW3uJ6cA0dF1hG"
+    (tmp_path / "Makefile").write_text(
+        "release: " + "API_" + "KEY=" + secret + "\n"
+        + "publish: " + "PRIVATE_" + "KEY=" + secret + "\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(check_no_secrets, "ROOT", tmp_path)
+
+    findings = check_no_secrets.scan()
+
+    assert any("Makefile:1: credential-like assignment" in item for item in findings)
+    assert any("Makefile:2: seed/private-key assignment" in item for item in findings)
+
+
+def test_secret_scanner_detects_credentials_in_yaml_name_value_lists(tmp_path, monkeypatch):
+    credential_token_name = "API_" + "TOKEN"
+    credential_password_name = "DATABASE_" + "PASSWORD"
+    credential_private_name = "PRIVATE_" + "KEY"
+    token_value = "qZ7mP2xR8vN4" + "kL9sT5yW3uJ6cA0dF1hG"
+    password_value = "a4V8n2K6p9Q3" + "x7M1r5T0w4Y8b2C6d9F3"
+    private_value = "0123456789abcdef" + "0123456789abcdef"
+    secret_reference = "$" + "{{ secrets.DATABASE_PASSWORD }}"
+    document = (
+        "env:\n"
+        "  - name: " + credential_token_name + "\n"
+        "    value: " + token_value + "\n"
+        "  - name: FEATURE_FLAG\n"
+        "    value: enabled\n"
+        "  - name: " + credential_password_name + "\n"
+        "    value: " + password_value + "\n"
+        "  - name: CI_TOKEN\n"
+        "    value: " + secret_reference + "\n"
+        "credentials:\n"
+        "  - key: " + credential_private_name + "\n"
+        "    value: " + private_value + "\n"
+        "raw_entries:\n"
+        "  - " + credential_token_name + "=" + token_value + "\n"
+        "  - FEATURE_FLAG=enabled\n"
+    )
+    (tmp_path / "credential-lists.yml").write_text(document, encoding="utf-8")
+    monkeypatch.setattr(check_no_secrets, "ROOT", tmp_path)
+
+    findings = check_no_secrets.scan()
+
+    assert any("credential-lists.yml:2: seed/private-key assignment" in item for item in findings)
+    assert any("credential-lists.yml:6: seed/private-key assignment" in item for item in findings)
+    assert any("credential-lists.yml:11: seed/private-key assignment" in item for item in findings)
+    assert any("credential-lists.yml:14: seed/private-key assignment" in item for item in findings)
+    assert not any("credential-lists.yml:4:" in item for item in findings)
+    assert not any("credential-lists.yml:8:" in item for item in findings)
 
 
 def test_secret_scanner_detects_credentials_in_docs_android_and_private_key_files(
@@ -33,12 +131,12 @@ def test_secret_scanner_detects_credentials_in_docs_android_and_private_key_file
     # same marker must still be detected.
     exact_fixture = "ci-only-keystore-password"
     (tmp_path / "ci-fixture.yml").write_text(
-        "RELEASE_STORE_" + "PASSWORD=" + exact_fixture + "\n",
+        "RELEASE_STORE_" + "PASSWORD: " + exact_fixture + "\n",
         encoding="utf-8",
     )
     extended_fixture = "ci-only-rotated-value-that-is-not-an-approved-fixture-987654"
     (tmp_path / "fixture-marker.yml").write_text(
-        "RELEASE_STORE_" + "PASSWORD=" + extended_fixture + "\n",
+        "RELEASE_STORE_" + "PASSWORD: " + extended_fixture + "\n",
         encoding="utf-8",
     )
 
@@ -48,9 +146,9 @@ def test_secret_scanner_detects_credentials_in_docs_android_and_private_key_file
         encoding="utf-8",
     )
 
-    seed_marker_value = "ci-only-" + "rotated-seed-material-123456789"
+    fixture_material = "ci-only-" + "rotated-seed-material-123456789"
     (tmp_path / "wallet.env").write_text(
-        "private" + "_key=" + seed_marker_value + "\n",
+        "private" + "_key=" + fixture_material + "\n",
         encoding="utf-8",
     )
 
@@ -212,6 +310,28 @@ def test_secret_scanner_detects_markdown_formatted_recovery_labels_and_values(
         for item in findings
     )
     assert not any("formatted-redacted.md" in item for item in findings)
+
+
+def test_secret_scanner_allows_normal_camel_case_helper_calls_and_flags_long_tokens(
+    tmp_path, monkeypatch
+):
+    lowercase_token = "abcdefghijkl" + "mnopqrst"
+    mixed_case_token = "aB8cD9eF0gH1i" + "J2kL3mN4"
+    source = (
+        "token = generateCustomerTokenValue(customer)\n"
+        "api_key = resolveSigningCredential(environment)\n"
+        "password = " + lowercase_token + "(rotation)\n"
+        "api_key = " + mixed_case_token + "(rotation)\n"
+    )
+    (tmp_path / "helper-calls.py").write_text(source, encoding="utf-8")
+    monkeypatch.setattr(check_no_secrets, "ROOT", tmp_path)
+
+    findings = check_no_secrets.scan()
+
+    assert not any("helper-calls.py:1:" in item for item in findings)
+    assert not any("helper-calls.py:2:" in item for item in findings)
+    assert any("helper-calls.py:3: credential-like assignment" in item for item in findings)
+    assert any("helper-calls.py:4: credential-like assignment" in item for item in findings)
 
 
 def test_secret_scanner_does_not_exempt_parenthesized_config_credentials(
@@ -1399,6 +1519,49 @@ def test_secret_scanner_detects_quoted_recovery_phrases_with_js_terminator(
     )
 
 
+def test_secret_scanner_detects_recovery_phrase_in_js_template_literal_with_terminator(
+    tmp_path, monkeypatch
+):
+    from bip_utils import Bip39Languages, Bip39MnemonicGenerator
+
+    mnemonic_key = "mne" + "monic"
+    phrase = Bip39MnemonicGenerator(Bip39Languages.ENGLISH).FromEntropy(
+        bytes(16)
+    ).ToStr()
+    source = "const settings = " + chr(96) + mnemonic_key + "=" + phrase + chr(96) + ";\n"
+    (tmp_path / "template-recovery-setting.js").write_text(
+        source, encoding="utf-8"
+    )
+    monkeypatch.setattr(check_no_secrets, "ROOT", tmp_path)
+
+    findings = check_no_secrets.scan()
+
+    assert any(
+        "template-recovery-setting.js:1: seed/private-key assignment" in item
+        for item in findings
+    )
+
+
+def test_secret_scanner_detects_nested_private_key_in_js_template_literal(
+    tmp_path, monkeypatch
+):
+    private_key_field = "private" + "_key"
+    private_material = "0123456789abcdef" * 2
+    payload = '{"' + private_key_field + '": "' + private_material + '"}'
+    source = "const settings = " + chr(96) + payload + chr(96) + ";\n"
+    (tmp_path / "template-private-key.js").write_text(
+        source, encoding="utf-8"
+    )
+    monkeypatch.setattr(check_no_secrets, "ROOT", tmp_path)
+
+    findings = check_no_secrets.scan()
+
+    assert any(
+        "template-private-key.js:1: seed/private-key assignment" in item
+        for item in findings
+    )
+
+
 def test_secret_scanner_detects_split_private_key_literals_in_source_assignments(
     tmp_path, monkeypatch
 ):
@@ -1415,5 +1578,198 @@ def test_secret_scanner_detects_split_private_key_literals_in_source_assignments
 
     assert any(
         "split-private-key.py:1: seed/private-key assignment" in item
+        for item in findings
+    )
+
+def test_secret_scanner_keeps_scanning_password_beside_block_marker_in_malformed_yaml(
+    tmp_path, monkeypatch
+):
+    password_key = "pass" + "word"
+    password_value = "ABCDEFGHIJKLMNOPQRST"
+    malformed_yaml = (
+        "broken: [unterminated\n"
+        + password_key + ": " + password_value + ", seed: |\n"
+    )
+    (tmp_path / "malformed-yaml-with-password.yml").write_text(
+        malformed_yaml, encoding="utf-8"
+    )
+    monkeypatch.setattr(check_no_secrets, "ROOT", tmp_path)
+
+    findings = check_no_secrets.scan()
+
+    assert any(
+        "malformed-yaml-with-password.yml:2: credential-like assignment" in item
+        for item in findings
+    )
+
+def test_secret_scanner_ignores_private_key_identifier_in_js_template_interpolation(
+    tmp_path, monkeypatch
+):
+    dynamic_identifier = "private" + "KeyMaterialFromEnvironment"
+    source = (
+        "const label = "
+        + chr(96)
+        + "private_key=${" + dynamic_identifier + "}"
+        + chr(96)
+        + ";\n"
+    )
+    (tmp_path / "template-dynamic-private-key.js").write_text(
+        source, encoding="utf-8"
+    )
+    monkeypatch.setattr(check_no_secrets, "ROOT", tmp_path)
+
+    findings = check_no_secrets.scan()
+
+    assert not any(
+        "template-dynamic-private-key.js:" in item for item in findings
+    )
+
+
+
+def test_secret_scanner_detects_private_key_literal_inside_js_template_interpolation(
+    tmp_path, monkeypatch
+):
+    key_field = "private" + "_key"
+    private_value = "0123456789abcdef0123456789abcdef"
+    source = (
+        "const label = "
+        + chr(96)
+        + "${"
+        + chr(34) + key_field + "=" + private_value + chr(34)
+        + "}"
+        + chr(96)
+        + ";\n"
+    )
+    (tmp_path / "template-interpolated-private-key.js").write_text(
+        source, encoding="utf-8"
+    )
+    monkeypatch.setattr(check_no_secrets, "ROOT", tmp_path)
+
+    findings = check_no_secrets.scan()
+
+    assert any(
+        "template-interpolated-private-key.js:1: seed/private-key assignment" in item
+        for item in findings
+    )
+
+def test_secret_scanner_detects_private_key_after_regex_slashes_in_js_template_interpolation(
+    tmp_path, monkeypatch
+):
+    private_key_field = "private" + "_key"
+    private_material = "0123456789abcdef" * 2
+    source = (
+        "const label = "
+        + chr(96)
+        + private_key_field
+        + ": ${/[//]/.test(path)}"
+        + private_material
+        + chr(96)
+        + ";\n"
+    )
+    (tmp_path / "template-regex-private-key.js").write_text(
+        source, encoding="utf-8"
+    )
+    monkeypatch.setattr(check_no_secrets, "ROOT", tmp_path)
+
+    findings = check_no_secrets.scan()
+
+    assert any(
+        "template-regex-private-key.js:1: seed/private-key assignment" in item
+        for item in findings
+    )
+
+
+def test_secret_scanner_detects_embedded_recovery_phrase_in_env_local(
+    tmp_path, monkeypatch
+):
+    phrase = " ".join(["abandon"] * 11 + ["about"])
+    (tmp_path / ".env.local").write_text(
+        'WALLET_CONFIG="mnemonic: ' + phrase + '"\n',
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(check_no_secrets, "ROOT", tmp_path)
+
+    findings = check_no_secrets.scan()
+
+    assert any(
+        ".env.local:1: seed/private-key assignment" in item
+        for item in findings
+    )
+
+
+def test_secret_scanner_detects_multiline_string_raw_tagged_recovery_template(
+    tmp_path, monkeypatch
+):
+    mnemonic_key = "mne" + "monic"
+    phrase = " ".join(["abandon"] * 11 + ["about"])
+    source = (
+        "const wallet = {\n"
+        "  " + mnemonic_key + ": String.raw" + chr(96) + "\n"
+        + phrase
+        + "\n  " + chr(96) + ",\n"
+        "};\n"
+    )
+    assert len(source.splitlines()) == 5
+    (tmp_path / "tagged-wallet.ts").write_text(source, encoding="utf-8")
+    monkeypatch.setattr(check_no_secrets, "ROOT", tmp_path)
+
+    findings = check_no_secrets.scan()
+
+    assert any(
+        "tagged-wallet.ts:2: seed/private-key assignment" in item
+        for item in findings
+    )
+
+
+def test_secret_scanner_captures_hyphenated_assignment_prefixes(
+    tmp_path, monkeypatch
+):
+    key = "API" + "_KEY"
+    value = "0123456789abcdef" * 2
+    assignment = "SERVICE-ACCOUNT-" + key + "=" + value
+    match = check_no_secrets.ASSIGNMENT.search(assignment)
+    assert match is not None
+    assert match.group("key") == assignment.split("=", 1)[0]
+
+    (tmp_path / "prefixed-api-key.env").write_text(
+        assignment + "\\n", encoding="utf-8"
+    )
+    monkeypatch.setattr(check_no_secrets, "ROOT", tmp_path)
+
+    findings = check_no_secrets.scan()
+
+    assert any(
+        "prefixed-api-key.env:1: credential-like assignment" in item
+        for item in findings
+    )
+
+
+def test_secret_scanner_allows_angle_placeholder_private_key_reference_with_shell_continuation(
+    tmp_path, monkeypatch
+):
+    reference = (
+        "SECRET_MODEL_SIGNING_PRIVATE_REF="
+        "atlas-model-signing-private-key:<v> " + "\\\\" + "\\n"
+    )
+    (tmp_path / "deploy-reference.md").write_text(reference, encoding="utf-8")
+    monkeypatch.setattr(check_no_secrets, "ROOT", tmp_path)
+
+    assert check_no_secrets.scan() == []
+
+@pytest.mark.parametrize("separator", [",", ";"])
+def test_secret_scanner_detects_later_assignment_on_the_same_line(
+    tmp_path, monkeypatch, separator
+):
+    secret = "0123456789abcdef0123456789abcdef"
+    (tmp_path / ".env.local").write_text(
+        "NOTE=ordinary" + separator + " SECONDARY_API_KEY=" + secret + "\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(check_no_secrets, "ROOT", tmp_path)
+
+    findings = check_no_secrets.scan()
+
+    assert any(
+        ".env.local:1: credential-like assignment" in item
         for item in findings
     )

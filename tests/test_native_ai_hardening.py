@@ -1,6 +1,8 @@
 """Native AI veto/composer hardening. Pure-Python: no network, no app settings."""
 from datetime import datetime, timedelta, timezone
 
+import pytest
+
 from app.native_ai import (
     NativeAIError,
     NativeAIInputError,
@@ -124,3 +126,63 @@ def test_health_check_exercises_pass_and_fail_paths():
     report = native_ai_health_check()
     assert report["status"] == "PASS" and report["network_calls"] == 0
     assert all(report["checks"].values())
+
+def test_benchmark_dataset_loader_rejects_invalid_expected_label_domains(tmp_path):
+    import json
+
+    from scripts.eval_native_ai import _load_dataset
+
+    invalid_expectations = [
+        {"asset": "equity"},
+        {"direction": "SIDEWAYS"},
+        {"strategy_family": "SCALPING"},
+        {"timeframes": [""]},
+        {"timeframes": ["two hours"]},
+        {"timeframes": [1]},
+        {"timeframes": ["1h", "1h"]},
+        {"risk_per_trade": True},
+        {"risk_per_trade": 0.5},
+        {"risk_per_trade": float("nan")},
+        {"stop_loss_atr": 0},
+        {"take_profit_rr": 11},
+        {"symbol": "BTC USDT"},
+        {"sessions": [""]},
+        {"sessions": ["ASIA"] * 9},
+    ]
+    for index, expectation in enumerate(invalid_expectations):
+        path = tmp_path / f"invalid-{index}.json"
+        path.write_text(json.dumps([{
+            "id": f"case-{index}",
+            "prompt": "BTC trend on 1h",
+            "expect": expectation,
+        }]), encoding="utf-8")
+        with pytest.raises(ValueError, match="invalid|invalid.*labels|label"):
+            _load_dataset(path)
+
+
+def test_benchmark_dataset_loader_accepts_supported_and_custom_timeframe_labels(tmp_path):
+    import json
+
+    from scripts.eval_native_ai import _load_dataset
+
+    path = tmp_path / "valid-labels.json"
+    path.write_text(json.dumps([{
+        "id": "valid-case",
+        "prompt": "BTC trend on 1h",
+        "expect": {
+            "asset": "crypto",
+            "symbol": "BTC/USDT",
+            "direction": "LONG",
+            "strategy_family": "TREND",
+            "timeframes": ["2h", "8h"],
+            "risk_per_trade": 0.005,
+            "stop_loss_atr": None,
+            "take_profit_rr": 3,
+            "sessions": ["LONDON", "NEW_YORK"],
+        },
+    }]), encoding="utf-8")
+    cases, metadata, fingerprint = _load_dataset(path)
+    assert len(cases) == 1
+    assert metadata["dataset_type"] == "user_supplied_unverified"
+    assert len(fingerprint) == 64
+    assert cases[0]["expect"]["timeframes"] == ["2h", "8h"]
