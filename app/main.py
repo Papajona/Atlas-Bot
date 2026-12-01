@@ -4060,8 +4060,14 @@ async def get_customer(
     # profiles can safely reuse their persisted email without an Auth round-trip.
     # Recheck only when the JWT explicitly carries a falsy confirmation claim.
     jwt_email_unconfirmed = (
-        "email_confirmed_at" in claims
-        and not bool(claims.get("email_confirmed_at"))
+        (
+            "email_confirmed_at" in claims
+            and not bool(claims.get("email_confirmed_at"))
+        )
+        or (
+            "email_verified" in claims
+            and claims.get("email_verified") is not True
+        )
     )
     metadata = claims.get("user_metadata") if isinstance(claims.get("user_metadata"), dict) else {}
     name = str(metadata.get("full_name") or metadata.get("name") or "").strip()[:160]
