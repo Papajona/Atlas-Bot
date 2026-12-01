@@ -219,3 +219,263 @@ def test_paper_customer_summary_is_read_only_and_marks_identity_review():
     ]
     assert "if not allow_identity_review_summary:" in access
     assert "identity_review_required=identity_review_required" in access
+
+
+def test_customer_auth_rechecks_existing_profile_for_explicitly_unconfirmed_jwt_claims(
+    monkeypatch,
+):
+    import pytest
+    from fastapi import HTTPException
+    from types import SimpleNamespace
+    from app import main
+
+    class Result:
+        def __init__(self, profile):
+            self.profile = profile
+
+        def scalar_one_or_none(self):
+            return self.profile
+
+    class Database:
+        def __init__(self, profile):
+            self.profile = profile
+
+        async def execute(self, _statement):
+            return Result(self.profile)
+
+        async def flush(self):
+            return None
+
+    for claim_name, claim_value in (
+        ("email_confirmed_at", None),
+        ("email_verified", False),
+    ):
+        profile = SimpleNamespace(
+            id=905,
+            auth_user_id="existing-unconfirmed-customer",
+            email="stored@example.test",
+            display_name="Existing Customer",
+            status="ACTIVE",
+        )
+        auth_calls = []
+
+        async def claims_with_explicit_unconfirmed_email(
+            _authorization, *, require_aal2=True
+        ):
+            token_claims = {
+                "sub": "existing-unconfirmed-customer",
+                "email": "stored@example.test",
+                "user_metadata": {"full_name": "Existing Customer", "atlas_email_confirmed": True},
+            }
+            if claim_name is not None:
+                token_claims[claim_name] = claim_value
+            return token_claims
+
+        async def unconfirmed_auth_user(token):
+            auth_calls.append(token)
+            return {
+                "id": "existing-unconfirmed-customer",
+                "email": "stored@example.test",
+                "email_confirmed_at": None,
+                "user_metadata": {"atlas_email_confirmed": True},
+            }
+
+        monkeypatch.setattr(main, "customer_claims", claims_with_explicit_unconfirmed_email)
+        monkeypatch.setattr(main, "_supabase_user", unconfirmed_auth_user)
+
+        with pytest.raises(HTTPException) as raised:
+            asyncio.run(
+                main.get_customer(
+                    "Bearer unconfirmed-token",
+                    Database(profile),
+                    require_aal2=False,
+                )
+            )
+
+        assert raised.value.status_code == 403
+        assert raised.value.detail == "A confirmed email address is required"
+        assert auth_calls == ["unconfirmed-token"]
+
+
+def test_customer_auth_rechecks_empty_jwt_email_even_when_profile_has_persisted_email(
+    monkeypatch,
+):
+    import pytest
+    from fastapi import HTTPException
+    from types import SimpleNamespace
+    from app import main
+
+    profile = SimpleNamespace(
+        id=906,
+        auth_user_id="existing-customer-with-empty-jwt-email",
+        email="stored@example.test",
+        display_name="Existing Customer",
+        status="ACTIVE",
+    )
+
+    class Result:
+        def scalar_one_or_none(self):
+            return profile
+
+    class Database:
+        async def execute(self, _statement):
+            return Result()
+
+        async def flush(self):
+            return None
+
+    auth_calls = []
+
+    async def claims_with_empty_email(_authorization, *, require_aal2=True):
+        return {
+            "sub": "existing-customer-with-empty-jwt-email",
+            "email": "",
+            "user_metadata": {"full_name": "Existing Customer"},
+        }
+
+    async def unconfirmed_auth_user(token):
+        auth_calls.append(token)
+        return {
+            "id": "existing-customer-with-empty-jwt-email",
+            "email": "stored@example.test",
+            "email_confirmed_at": None,
+            "user_metadata": {},
+        }
+
+    monkeypatch.setattr(main, "customer_claims", claims_with_empty_email)
+    monkeypatch.setattr(main, "_supabase_user", unconfirmed_auth_user)
+
+    with pytest.raises(HTTPException) as raised:
+        asyncio.run(
+            main.get_customer(
+                "Bearer verified-token",
+                Database(),
+                require_aal2=False,
+            )
+        )
+
+    assert raised.value.status_code == 403
+    assert raised.value.detail == "A confirmed email address is required"
+    assert auth_calls == ["verified-token"]
+
+def test_customer_auth_uses_server_signed_app_metadata_confirmation_claim(monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+    from app import main
+
+    profile = SimpleNamespace(
+        id=907,
+        auth_user_id="server-confirmed-customer",
+        email="confirmed@example.test",
+        display_name="Confirmed Customer",
+        status="ACTIVE",
+        identity_review_required=False,
+    )
+
+    class Result:
+        def scalar_one_or_none(self):
+            return profile
+
+    class Database:
+        async def execute(self, _statement):
+            return Result()
+
+        async def flush(self):
+            return None
+
+    async def server_confirmed_claims(_authorization, *, require_aal2=True):
+        return {
+            "sub": "server-confirmed-customer",
+            "email": "confirmed@example.test",
+            "app_metadata": {"atlas_email_confirmed": True},
+            # User-editable metadata is deliberately not the trust source.
+            "user_metadata": {"atlas_email_confirmed": False},
+        }
+
+    async def unexpected_auth_lookup(_token):
+        raise AssertionError("server-signed confirmation must preserve the customer fast path")
+
+    async def no_legacy_conflict(_db, _uid, _email):
+        return False
+
+    async def ensure_subscription(_db, _profile):
+        return None
+
+    monkeypatch.setattr(main, "customer_claims", server_confirmed_claims)
+    monkeypatch.setattr(main, "_supabase_user", unexpected_auth_lookup)
+    monkeypatch.setattr(main, "_legacy_customer_email_conflict", no_legacy_conflict)
+    monkeypatch.setattr(main, "_ensure_customer_subscription", ensure_subscription)
+
+    returned, claims = asyncio.run(
+        main.get_customer(
+            "Bearer server-confirmed-token",
+            Database(),
+            require_aal2=False,
+        )
+    )
+
+    assert returned is profile
+    assert claims["app_metadata"]["atlas_email_confirmed"] is True
+
+def test_customer_auth_without_confirmation_claims_requires_auth_lookup(monkeypatch):
+    """Legacy tokens without the server-issued claim must use the Auth fallback."""
+    import asyncio
+    import pytest
+    from fastapi import HTTPException
+    from types import SimpleNamespace
+    from app import main
+
+    profile = SimpleNamespace(
+        id=908,
+        auth_user_id="legacy-token-customer",
+        email="legacy@example.test",
+        display_name="Legacy Customer",
+        status="ACTIVE",
+        identity_review_required=False,
+    )
+
+    class Result:
+        def scalar_one_or_none(self):
+            return profile
+
+    class Database:
+        async def execute(self, _statement):
+            return Result()
+
+        async def flush(self):
+            return None
+
+    async def legacy_claims(_authorization, *, require_aal2=True):
+        return {
+            "sub": "legacy-token-customer",
+            "email": "legacy@example.test",
+            # A user-editable metadata value must not satisfy confirmation.
+            "user_metadata": {"atlas_email_confirmed": True},
+        }
+
+    auth_calls = []
+
+    async def unconfirmed_auth_user(token):
+        auth_calls.append(token)
+        return {
+            "id": "legacy-token-customer",
+            "email": "legacy@example.test",
+            "email_confirmed_at": None,
+            "user_metadata": {},
+        }
+
+    monkeypatch.setattr(main, "customer_claims", legacy_claims)
+    monkeypatch.setattr(main, "_supabase_user", unconfirmed_auth_user)
+
+    with pytest.raises(HTTPException) as raised:
+        asyncio.run(
+            main.get_customer(
+                "Bearer legacy-token",
+                Database(),
+                require_aal2=False,
+            )
+        )
+
+    assert raised.value.status_code == 403
+    assert raised.value.detail == "A confirmed email address is required"
+    assert auth_calls == ["legacy-token"]
