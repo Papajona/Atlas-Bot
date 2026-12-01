@@ -4007,6 +4007,7 @@ async def get_customer(
     )).scalar_one_or_none()
 
     email = str(claims.get("email") or "").strip().lower()[:320]
+    jwt_email_missing = not email
     jwt_email_unconfirmed = (
         (
             "email_confirmed_at" in claims
@@ -4033,7 +4034,8 @@ async def get_customer(
     # not let a missing display name trigger a network call. Existing ACTIVE
     # users are not newly required to reconfirm an email; new profiles are.
     needs_auth_identity = (
-        jwt_email_unconfirmed
+        jwt_email_missing
+        or jwt_email_unconfirmed
         or profile is None
         or not str(profile.email or "").strip()
     )
