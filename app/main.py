@@ -4035,6 +4035,16 @@ async def get_customer(
     )).scalar_one_or_none()
 
     email = str(claims.get("email") or "").strip().lower()[:320]
+    jwt_email_unconfirmed = (
+        (
+            "email_confirmed_at" in claims
+            and not bool(claims.get("email_confirmed_at"))
+        )
+        or (
+            "email_verified" in claims
+            and claims.get("email_verified") is not True
+        )
+    )
     jwt_email_missing = not email
     metadata = claims.get("user_metadata") if isinstance(claims.get("user_metadata"), dict) else {}
     name = str(metadata.get("full_name") or metadata.get("name") or "").strip()[:160]
@@ -4052,7 +4062,8 @@ async def get_customer(
     # Every Auth-backed identity lookup or email backfill requires a confirmed
     # Auth email; active profiles with an already-persisted email avoid this call.
     needs_auth_identity = (
-        jwt_email_missing
+        jwt_email_unconfirmed
+        or jwt_email_missing
         or profile is None
         or not str(profile.email or "").strip()
     )
