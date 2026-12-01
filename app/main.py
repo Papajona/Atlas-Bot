@@ -3872,12 +3872,22 @@ async def get_customer(
     )).scalar_one_or_none()
 
     email = str(claims.get("email") or "").strip().lower()[:320]
+    jwt_email_unconfirmed = (
+        (
+            "email_confirmed_at" in claims
+            and not bool(claims.get("email_confirmed_at"))
+        )
+        or (
+            "email_verified" in claims
+            and claims.get("email_verified") is not True
+        )
+    )
     metadata = claims.get("user_metadata") if isinstance(claims.get("user_metadata"), dict) else {}
     name = str(metadata.get("full_name") or metadata.get("name") or "").strip()[:160]
 
     # Edge provisioning deliberately leaves EncryptedText PII empty. Resolve the
     # verified Auth identity here, then let the ORM encrypt values on write.
-    if (profile is not None and (
+    if jwt_email_unconfirmed or (profile is not None and (
         not str(profile.email or "").strip() or not str(profile.display_name or "").strip()
     )) or not email:
         user = await _supabase_user(_bearer_token(authorization))
