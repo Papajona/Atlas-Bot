@@ -3,7 +3,7 @@ name: Deriv Demo Read-Only Preflight
 on:
   push:
     branches:
-      - verify-deriv-demo-readonly-20261201
+      - main
     paths:
       - scripts/check_deriv_demo_readonly.py
       - .github/workflows/deriv-demo-readonly-preflight.yml
