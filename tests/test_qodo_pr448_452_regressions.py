@@ -1398,7 +1398,9 @@ def test_existing_customer_profile_with_unconfirmed_auth_email_is_denied(monkeyp
 
 
 @pytest.mark.parametrize("jwt_email", ["stored@example.test", None])
-def test_existing_customer_ordinary_jwt_without_confirmation_claim_skips_auth(monkeypatch, jwt_email):
+def test_existing_customer_jwt_without_confirmation_claim_rechecks_auth(monkeypatch, jwt_email):
+    from fastapi import HTTPException
+
     profile = SimpleNamespace(
         id=991,
         auth_user_id="existing-customer-ordinary-jwt",
@@ -1419,7 +1421,6 @@ def test_existing_customer_ordinary_jwt_without_confirmation_claim_skips_auth(mo
             return None
 
     async def claims(_authorization, *, require_aal2=True):
-        # Ordinary Supabase access tokens do not include email_confirmed_at.
         claims_payload = {
             "sub": "existing-customer-ordinary-jwt",
             "user_metadata": {},
@@ -1430,19 +1431,21 @@ def test_existing_customer_ordinary_jwt_without_confirmation_claim_skips_auth(mo
 
     auth_calls = []
 
-    async def auth_user(token):
+    async def unconfirmed_auth_user(token):
         auth_calls.append(token)
-        raise AssertionError("ordinary JWTs must not trigger a per-request Auth lookup")
-
-    async def ensure_subscription(_db, _customer):
-        return None
+        return {
+            "id": "existing-customer-ordinary-jwt",
+            "email": "stored@example.test",
+            "email_confirmed_at": None,
+            "user_metadata": {},
+        }
 
     monkeypatch.setattr(main, "customer_claims", claims)
-    monkeypatch.setattr(main, "_supabase_user", auth_user)
-    monkeypatch.setattr(main, "_ensure_customer_subscription", ensure_subscription)
+    monkeypatch.setattr(main, "_supabase_user", unconfirmed_auth_user)
 
-    returned, _claims = asyncio.run(
-        main.get_customer("Bearer token", Database(), require_aal2=False)
-    )
-    assert returned is profile
-    assert auth_calls == []
+    with pytest.raises(HTTPException) as raised:
+        asyncio.run(main.get_customer("Bearer token", Database(), require_aal2=False))
+
+    assert raised.value.status_code == 403
+    assert raised.value.detail == "A confirmed email address is required"
+    assert auth_calls == ["token"]
