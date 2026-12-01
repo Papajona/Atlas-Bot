@@ -953,9 +953,10 @@ jobs:
               END IF;
           END
           $assert_control_plane_login$;
+          -- The connected control-plane identity is the grantor; omitting an
+          -- explicit GRANTED BY avoids PostgreSQL's extra delegation check.
           GRANT atlas_ledger_trigger_owner TO postgres
-              WITH ADMIN OPTION, INHERIT FALSE, SET FALSE
-              GRANTED BY supabase_admin;
+              WITH ADMIN OPTION, INHERIT FALSE, SET FALSE;
           SQL
           # Verify the exact membership after the direct control-plane grant.
           PGPASSWORD=test_password psql -X -v ON_ERROR_STOP=1 -h 127.0.0.1 -U atlas -d postgres <<'SQL'
