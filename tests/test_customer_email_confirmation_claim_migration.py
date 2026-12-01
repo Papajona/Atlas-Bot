@@ -55,7 +55,12 @@ async def test_auth_confirmation_claim_tracks_only_auth_users_confirmation_state
                     )
                     """
                 )
-                await connection.exec_driver_sql(migration)
+                # asyncpg's prepared-statement protocol rejects a multi-command
+                # migration script. Execute it on the same underlying driver
+                # connection so SQLAlchemy's enclosing transaction still owns
+                # the test's rollback boundary.
+                raw_connection = await connection.get_raw_connection()
+                await raw_connection.driver_connection.execute(migration)
 
                 await connection.execute(
                     text(
