@@ -1,5 +1,6 @@
 import asyncio
 import json
+import pytest
 from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
@@ -23,6 +24,7 @@ def test_customer_profile_backfill_encrypts_auth_pii_and_checks_legacy_identity(
     assert "PENDING_IDENTITY_REVIEW" in block
     assert "needs_auth_identity = (" in block
     assert "jwt_email_missing" in block
+    assert "jwt_email_unconfirmed" in block
     assert "profile is None" in block
     assert 'not str(profile.email or "").strip()' in block
     assert "await _has_unmapped_legacy_customer_profile(db, uid)" in block
@@ -632,3 +634,66 @@ def test_adaptive_and_live_executor_gates_use_effective_customer_identity_status
     assert executor.index("if cid is not None and (") < executor.index('if mode == "LIVE":')
     assert 'row.last_error = "Customer identity is pending manual review or remains conflicted"' in executor
 
+@pytest.mark.parametrize(
+    "confirmation_claim",
+    [
+        pytest.param(("email_confirmed_at", None), id="null-email-confirmed-at"),
+        pytest.param(("email_verified", False), id="false-email-verified"),
+    ],
+)
+def test_customer_auth_rechecks_existing_profile_for_explicit_unconfirmed_jwt_claim(
+    monkeypatch, confirmation_claim
+):
+    from fastapi import HTTPException
+
+    profile = SimpleNamespace(
+        id=904,
+        auth_user_id="existing-unconfirmed-customer",
+        email="stored@example.test",
+        display_name="Existing Customer",
+        status="ACTIVE",
+    )
+
+    class Result:
+        def scalar_one_or_none(self):
+            return profile
+
+    class Database:
+        async def execute(self, _statement):
+            return Result()
+
+    auth_calls = []
+
+    async def claims_with_unconfirmed_email(_authorization, *, require_aal2=True):
+        claim_name, claim_value = confirmation_claim
+        return {
+            "sub": "existing-unconfirmed-customer",
+            "email": "stored@example.test",
+            claim_name: claim_value,
+            "user_metadata": {"full_name": "Existing Customer"},
+        }
+
+    async def unconfirmed_auth_user(token):
+        auth_calls.append(token)
+        return {
+            "id": "existing-unconfirmed-customer",
+            "email": "stored@example.test",
+            "email_confirmed_at": None,
+            "user_metadata": {},
+        }
+
+    monkeypatch.setattr(main, "customer_claims", claims_with_unconfirmed_email)
+    monkeypatch.setattr(main, "_supabase_user", unconfirmed_auth_user)
+
+    with pytest.raises(HTTPException) as raised:
+        asyncio.run(
+            main.get_customer(
+                "Bearer unconfirmed-token",
+                Database(),
+                require_aal2=False,
+            )
+        )
+
+    assert raised.value.status_code == 403
+    assert raised.value.detail == "A confirmed email address is required"
+    assert auth_calls == ["unconfirmed-token"]
