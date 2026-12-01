@@ -47,6 +47,8 @@ FOR EACH ROW
 EXECUTE FUNCTION public.atlas_sync_email_confirmation_claim();
 
 -- Backfill existing Auth users without changing any unrelated app_metadata.
+-- Compare JSON values, not extracted text: ->> makes JSON string "true"
+-- indistinguishable from JSON boolean true and would skip the required repair.
 UPDATE auth.users
 SET raw_app_meta_data = jsonb_set(
     COALESCE(raw_app_meta_data, '{}'::jsonb),
@@ -54,5 +56,5 @@ SET raw_app_meta_data = jsonb_set(
     to_jsonb(email_confirmed_at IS NOT NULL),
     true
 )
-WHERE raw_app_meta_data ->> 'atlas_email_confirmed'
-    IS DISTINCT FROM (email_confirmed_at IS NOT NULL)::text;
+WHERE raw_app_meta_data -> 'atlas_email_confirmed'
+    IS DISTINCT FROM to_jsonb(email_confirmed_at IS NOT NULL);
