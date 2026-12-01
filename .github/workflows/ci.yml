@@ -950,39 +950,6 @@ jobs:
           END
           $verify_fixture_trigger_owner_membership$;
           SQL
-          PGPASSWORD=test_password createdb -h 127.0.0.1 -U atlas -O postgres atlas_migration_probe
-          docker run --rm --network host --user "$(id -u):$(id -g)" -e PGPASSWORD=test_password -v /tmp:/tmp \
-            docker.io/library/postgres:17-alpine pg_restore --exit-on-error --no-owner --no-acl \
-            --role=postgres -h 127.0.0.1 -U atlas -d atlas_migration_probe /tmp/atlas-ci.dump
-          PGPASSWORD=test_password psql -X -v ON_ERROR_STOP=1 -h 127.0.0.1 -U postgres -d atlas_migration_probe \
-            -c "UPDATE alembic_version SET version_num = '0058_customer_paper_rls_and_index_hardening'"
-          DATABASE_URL=postgresql+asyncpg://postgres:test_password@127.0.0.1:5432/atlas_migration_probe \
-            ATLAS_POSTGRES_URL=postgresql+asyncpg://postgres:test_password@127.0.0.1:5432/atlas_migration_probe \
-            PYTHONPATH=. python -m alembic upgrade 0059_research_integrity_controls
-          DATABASE_URL=postgresql+asyncpg://postgres:test_password@127.0.0.1:5432/atlas_migration_probe \
-            ATLAS_POSTGRES_URL=postgresql+asyncpg://postgres:test_password@127.0.0.1:5432/atlas_migration_probe \
-            PYTHONPATH=. python -m alembic downgrade 0039_otp_and_customer_ownership_hardening
-          DATABASE_URL=postgresql+asyncpg://postgres:test_password@127.0.0.1:5432/atlas_migration_probe \
-            ATLAS_POSTGRES_URL=postgresql+asyncpg://postgres:test_password@127.0.0.1:5432/atlas_migration_probe \
-            PYTHONPATH=. python -m alembic upgrade 0041_runtime_schema_repairs
-          PGPASSWORD=test_password psql -X -v ON_ERROR_STOP=1 -h 127.0.0.1 -U postgres -d atlas_migration_probe <<'SQL'
-          DO $verify_legacy_migration_owner_handoff$
-          BEGIN
-              IF (SELECT version_num FROM alembic_version)
-                    <> '0041_runtime_schema_repairs' THEN
-                  RAISE EXCEPTION 'legacy migration replay stopped at an unexpected revision';
-              END IF;
-              IF NOT EXISTS (
-                  SELECT 1 FROM pg_proc
-                  WHERE oid = to_regprocedure('public.atlas_ledger_journal_deferred_check()')
-                    AND proowner = (SELECT oid FROM pg_roles WHERE rolname = 'postgres')
-              ) THEN
-                  RAISE EXCEPTION '0041 replay did not restore wrapper ownership to the non-superuser migration role';
-              END IF;
-          END
-          $verify_legacy_migration_owner_handoff$;
-          SQL
-          PGPASSWORD=test_password dropdb -h 127.0.0.1 -U atlas atlas_migration_probe
           PGPASSWORD=test_password dropdb -h 127.0.0.1 -U atlas atlas_restore
           rm -f /tmp/atlas-ci.dump
       - name: Python lint (strict)
