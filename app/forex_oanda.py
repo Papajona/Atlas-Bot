@@ -312,8 +312,17 @@ class OandaBroker:
         account_data = self.account()
         account = account_data.get("account") or {}
         fee_currency = str(account.get("currency") or "").strip().upper()
-        if not fee_currency:
+        instrument_parts = (
+            str(symbol or "").strip().upper().replace("/", "_").replace("-", "_").split("_")
+        )
+        if (
+            len(fee_currency) != 3
+            or not fee_currency.isalpha()
+            or len(instrument_parts) != 2
+            or any(len(part) != 3 or not part.isalpha() for part in instrument_parts)
+        ):
             return None
+        quote_currency = instrument_parts[1]
         fee_total = Decimal("0")
         observed_fee_component = False
         for field in ("commission", "guaranteedExecutionFee"):
@@ -329,6 +338,27 @@ class OandaBroker:
             observed_fee_component = True
         if not observed_fee_component:
             return None
+
+        # OANDA reports commission and guaranteed-execution fees in the
+        # account's home currency. Atlas records execution fees in the
+        # instrument's quote currency. For cross-currency practice accounts,
+        # use the transaction-time negative-side conversion factor (a fee is
+        # an expense) rather than a current quote or an estimated taker rate.
+        if fee_currency != quote_currency:
+            conversion_factors = transaction.get("homeConversionFactors")
+            if not isinstance(conversion_factors, dict):
+                return None
+            try:
+                quote_to_home = Decimal(str(conversion_factors.get("lossQuoteHome")))
+            except (TypeError, ValueError, ArithmeticError):
+                return None
+            if not quote_to_home.is_finite() or quote_to_home <= 0:
+                return None
+            fee_total = fee_total / quote_to_home
+            if not fee_total.is_finite() or fee_total < 0:
+                return None
+            fee_currency = quote_currency
+
         return [{
             "id": transaction_id,
             "order": durable_order_id,
