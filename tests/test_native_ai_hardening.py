@@ -138,6 +138,8 @@ def test_benchmark_dataset_loader_rejects_invalid_expected_label_domains(tmp_pat
         {"direction": "SIDEWAYS"},
         {"strategy_family": "SCALPING"},
         {"timeframes": [""]},
+        {"timeframes": ["2h"]},
+        {"timeframes": ["8h"]},
         {"timeframes": ["two hours"]},
         {"timeframes": [1]},
         {"timeframes": ["1h", "1h"]},
@@ -146,6 +148,8 @@ def test_benchmark_dataset_loader_rejects_invalid_expected_label_domains(tmp_pat
         {"risk_per_trade": float("nan")},
         {"stop_loss_atr": 0},
         {"take_profit_rr": 11},
+        {"risk_per_trade": 10 ** 400},
+        {"stop_loss_atr": 10 ** 400},
         {"symbol": "BTC USDT"},
         {"sessions": [""]},
         {"sessions": ["ASIA"] * 9},
@@ -161,7 +165,7 @@ def test_benchmark_dataset_loader_rejects_invalid_expected_label_domains(tmp_pat
             _load_dataset(path)
 
 
-def test_benchmark_dataset_loader_accepts_supported_and_custom_timeframe_labels(tmp_path):
+def test_benchmark_dataset_loader_accepts_only_supported_timeframe_labels(tmp_path):
     import json
 
     from scripts.eval_native_ai import _load_dataset
@@ -175,7 +179,7 @@ def test_benchmark_dataset_loader_accepts_supported_and_custom_timeframe_labels(
             "symbol": "BTC/USDT",
             "direction": "LONG",
             "strategy_family": "TREND",
-            "timeframes": ["2h", "8h"],
+            "timeframes": ["5m", "4h"],
             "risk_per_trade": 0.005,
             "stop_loss_atr": None,
             "take_profit_rr": 3,
@@ -186,4 +190,13 @@ def test_benchmark_dataset_loader_accepts_supported_and_custom_timeframe_labels(
     assert len(cases) == 1
     assert metadata["dataset_type"] == "user_supplied_unverified"
     assert len(fingerprint) == 64
-    assert cases[0]["expect"]["timeframes"] == ["2h", "8h"]
+    assert cases[0]["expect"]["timeframes"] == ["5m", "4h"]
+
+
+def test_benchmark_numeric_comparison_rejects_huge_values_without_overflow():
+    from scripts.eval_native_ai import _close
+
+    huge = 10 ** 400
+    assert _close(0.005, 0.005)
+    assert not _close(huge, 0.005)
+    assert not _close(0.005, huge)
