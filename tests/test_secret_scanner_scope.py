@@ -1907,14 +1907,14 @@ def test_secret_scanner_detects_credentials_in_yaml_name_value_lists(tmp_path, m
 def test_secret_scanner_allows_normal_camel_case_helper_calls_and_flags_long_tokens(
     tmp_path, monkeypatch
 ):
-    fixture_token = _scanner_fixture_token()
-    lowercase_token = fixture_token.lower()
-    mixed_case_token = fixture_token.replace("a", "A", 1)
+    fixture_value = _scanner_fixture_token()
+    lowercase_value = fixture_value.lower()
+    mixed_case_value = fixture_value.replace("a", "A", 1)
     source = (
         "token = generateCustomerTokenValue(customer)\n"
         "api_key = resolveSigningCredential(environment)\n"
-        "password = " + lowercase_token + "(rotation)\n"
-        "api_key = " + mixed_case_token + "(rotation)\n"
+        "password = " + lowercase_value + "(rotation)\n"
+        "api_key = " + mixed_case_value + "(rotation)\n"
     )
     (tmp_path / "helper-calls.py").write_text(source, encoding="utf-8")
     monkeypatch.setattr(check_no_secrets, "ROOT", tmp_path)
