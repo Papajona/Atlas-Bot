@@ -158,6 +158,26 @@ def _aggregate_completed_strategy_outcomes(outcomes):
     return final
 
 
+async def _load_current_strategy_outcomes_for_close(
+    db, *, trade_id: int, closing_outcome_id: int
+):
+    """Lock only partial fills from the active lifecycle plus its closing fill.
+
+    A closed row from an earlier position lifecycle must never be folded into a
+    later position's aggregate, even when both lifecycles share the entry trade ID.
+    """
+    result = await db.execute(
+        select(StrategyOutcome).where(
+            StrategyOutcome.trade_id == int(trade_id),
+            or_(
+                StrategyOutcome.lifecycle_status == "OPEN",
+                StrategyOutcome.id == int(closing_outcome_id),
+            ),
+        ).with_for_update()
+    )
+    return result.scalars().all()
+
+
 class RiskBlocked(RuntimeError):
     pass
 
@@ -1644,15 +1664,11 @@ async def _apply_fill_to_position(
             db.add(outcome_row)
             if position_flipped or abs(float(position.quantity or 0.0)) < 1e-12:
                 await db.flush()
-                completed_outcomes = (await db.execute(
-                    select(StrategyOutcome).where(
-                        StrategyOutcome.trade_id == attribution_trade_id,
-                        or_(
-                            StrategyOutcome.lifecycle_status == "OPEN",
-                            StrategyOutcome.id == outcome_row.id,
-                        ),
-                    ).with_for_update()
-                )).scalars().all()
+                completed_outcomes = await _load_current_strategy_outcomes_for_close(
+                    db,
+                    trade_id=attribution_trade_id,
+                    closing_outcome_id=outcome_row.id,
+                )
                 _aggregate_completed_strategy_outcomes(completed_outcomes)
         if position.quantity:
             position.unrealized_pnl = (
