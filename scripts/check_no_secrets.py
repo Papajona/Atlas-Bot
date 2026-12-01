@@ -36,6 +36,9 @@ SOURCE_CODE_SUFFIXES = {
 }
 HELPER_IDENTIFIER = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 PRIVATE_KEY = re.compile(r"^\s*-----BEGIN (?:RSA |EC |OPENSSH |)PRIVATE KEY-----\s*$")
+GITHUB_SECRET_REFERENCE = re.compile(
+    r"^\$\{\{\s*secrets\.[A-Za-z_][A-Za-z0-9_]*\s*\}\}$", re.IGNORECASE
+)
 TRON_SEED = re.compile(r"""(?i)(?:^\s*|\{\s*|,\s*|\[\s*)(?:[A-Za-z_][A-Za-z0-9_]*\.)*(?:-\s*)?(?:export\s+)?["']?(?P<key>mnemonic|seed|seed[_-]?phrase|recovery[_-]?phrase|private[_-]?key)["']?\s*[:=]\s*(?P<value>"[^"\r\n]*"|'[^'\r\n]*'|[^#\r\n]+)""")
 TRON_SEED_IN_SOURCE = re.compile(
     r"""(?i)(?<![A-Za-z0-9_])(?:[A-Za-z_][A-Za-z0-9_]*\.)*(?:-\s*)?(?:export\s+)?["']?(?P<key>mnemonic|seed|seed[_-]?phrase|recovery[_-]?phrase|private[_-]?key)["']?\s*[:=]\s*(?P<value>(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')(?:\s*\+\s*(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[A-Za-z_][A-Za-z0-9_.]*))*|[^#\r\n]+)"""
@@ -136,6 +139,9 @@ _PRIVATE_KEY_TOKEN = re.compile(
 
 def _contains_unapproved_private_key_material(value: str) -> bool:
     """Detect PEM material or any non-placeholder long private-key token."""
+    candidate = value.strip().strip('"').strip("'").strip()
+    if GITHUB_SECRET_REFERENCE.fullmatch(candidate):
+        return False
     if PRIVATE_KEY.search(value):
         return True
     return any(
@@ -143,7 +149,6 @@ def _contains_unapproved_private_key_material(value: str) -> bool:
         and not ANGLE_PLACEHOLDER.fullmatch(match.group(0))
         for match in _PRIVATE_KEY_TOKEN.finditer(value)
     )
-
 
 def _is_helper_call(value: str, remainder: str) -> bool:
     """Recognize ordinary code calls without exempting long token-like literals."""
@@ -467,7 +472,7 @@ def _yaml_scalar_values(
 
 def _nonempty_private_scalar(value: str) -> bool:
     candidate = value.strip().strip('"').strip("'").strip()
-    if not candidate:
+    if not candidate or GITHUB_SECRET_REFERENCE.fullmatch(candidate):
         return False
     normalized = candidate.lower()
     if normalized in {"null", "none", "~", "true", "false"}:
@@ -475,7 +480,6 @@ def _nonempty_private_scalar(value: str) -> bool:
     if normalized in PLACEHOLDERS or ANGLE_PLACEHOLDER.fullmatch(candidate):
         return False
     return True
-
 
 def _looks_like_private_key_material(value: str) -> bool:
     """Recognize long key-like scalars in nested private objects."""
@@ -601,7 +605,11 @@ def _yaml_node_has_private_material(
             candidate = node.value.strip()
             if not candidate or candidate.lower() in {"null", "none", "~", "true", "false"}:
                 return False
-            if candidate.lower() in PLACEHOLDERS or ANGLE_PLACEHOLDER.fullmatch(candidate):
+            if (
+                candidate.lower() in PLACEHOLDERS
+                or ANGLE_PLACEHOLDER.fullmatch(candidate)
+                or GITHUB_SECRET_REFERENCE.fullmatch(candidate)
+            ):
                 return False
             if candidate.startswith("<") and candidate.endswith(">"):
                 bracketed_value = candidate[1:-1]
@@ -691,7 +699,7 @@ def _yaml_value_is_sensitive(key: str, value_node) -> bool:
 
 
 def _find_yaml_sensitive_assignments(text: str) -> dict[int, str]:
-    """Parse YAML mappings with iterative, bounded traversal of alias graphs."""
+    """Parse YAML mappings and common name/value records with bounded alias traversal."""
     try:
         roots = list(yaml.compose_all(text, Loader=yaml.SafeLoader))
     except RecursionError:
@@ -718,16 +726,54 @@ def _find_yaml_sensitive_assignments(text: str) -> dict[int, str]:
             return findings
 
         if isinstance(node, MappingNode):
+            sibling_values = {
+                key_node.value.lower(): value_node
+                for key_node, value_node in node.value
+                if isinstance(key_node, ScalarNode)
+            }
+            associated_value = sibling_values.get("value")
             for key_node, value_node in reversed(node.value):
                 if isinstance(key_node, ScalarNode):
                     key = key_node.value
-                    if YAML_CREDENTIAL_KEY.fullmatch(key) and _yaml_value_is_sensitive(key, value_node):
+                    if (
+                        YAML_CREDENTIAL_KEY.fullmatch(key)
+                        and _yaml_value_is_sensitive(key, value_node)
+                    ):
                         findings[key_node.start_mark.line + 1] = key
+
+                    # Kubernetes/Compose records may pair a credential name
+                    # with its literal in a sibling "value" field.
+                    if (
+                        key.lower() in {"name", "key"}
+                        and isinstance(value_node, ScalarNode)
+                        and associated_value is not None
+                    ):
+                        credential_key = (
+                            value_node.value.strip().strip('"').strip("'").strip()
+                        )
+                        if (
+                            YAML_CREDENTIAL_KEY.fullmatch(credential_key)
+                            and _yaml_value_is_sensitive(credential_key, associated_value)
+                        ):
+                            findings[value_node.start_mark.line + 1] = credential_key
                 stack.append(value_node)
         elif isinstance(node, SequenceNode):
-            stack.extend(reversed(node.value))
+            for child in reversed(node.value):
+                # Also scan compact list entries such as "- API_TOKEN=<literal>".
+                if isinstance(child, ScalarNode):
+                    assignment = ASSIGNMENT.search(child.value)
+                    if assignment:
+                        credential_key = assignment.group("key")
+                        candidate = ScalarNode(
+                            "tag:yaml.org,2002:str", assignment.group("value")
+                        )
+                        if (
+                            YAML_CREDENTIAL_KEY.fullmatch(credential_key)
+                            and _yaml_value_is_sensitive(credential_key, candidate)
+                        ):
+                            findings[child.start_mark.line + 1] = credential_key
+                stack.append(child)
     return findings
-
 
 def _multiline_seed_material_is_secret(key: str, value_lines: list[str]) -> bool:
     """Retain multiline detection for non-YAML configuration formats."""
@@ -1092,7 +1138,8 @@ def scan() -> list[str]:
                         # These keys are validated against YAML mapping structure above.
                         # Do not reinterpret the same words inside block-scalar prose.
                         continue
-                value = match.group("value").lower()
+                raw_value = match.group("value")
+                value = raw_value.lower()
                 remainder = line[match.end():].lstrip()
                 source_code = path.suffix.lower() in SOURCE_CODE_SUFFIXES
                 quoted_literal = source_code and _inside_quoted_literal(
@@ -1102,13 +1149,21 @@ def scan() -> list[str]:
                 # configuration wiring, not a credential literal. Keep scanning
                 # quoted strings (including embedded password= fragments) and
                 # all YAML/dotenv/config assignments.
-                if source_code and not quoted_literal and CODE_ATTRIBUTE.fullmatch(value):
+                if source_code and not quoted_literal and CODE_ATTRIBUTE.fullmatch(raw_value):
                     continue
                 # Helper calls can also appear in embedded workflow scripts or
                 # source snippets inside test strings. A long literal followed
                 # by a note such as (rotation-note) is not a valid call suffix.
-                if source_code and _is_helper_call(value, remainder):
+                if source_code and _is_helper_call(raw_value, remainder):
                     continue
+                if (
+                    _credential_key_kind(match.group("key")) == "privatekey"
+                    and _contains_unapproved_private_key_material(raw_value)
+                ):
+                    findings.append(
+                        f"{path.relative_to(ROOT)}:{lineno}: seed/private-key assignment"
+                    )
+                    break
                 # Fixture exemptions are exact values, never substring markers.
                 if value in PLACEHOLDERS:
                     continue
