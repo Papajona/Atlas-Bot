@@ -81,16 +81,18 @@ def test_secret_scanner_detects_credentials_in_yaml_name_value_lists(tmp_path, m
     private_value = "0123456789abcdef" + "0123456789abcdef"
     secret_reference = "$" + "{{ secrets.DATABASE_PASSWORD }}"
     document = (
-        "env:\\n"
-        "  - name: " + credential_token_name + "\\n"
-        "    value: " + token_value + "\\n"
-        "  - name: FEATURE_FLAG\\n"
-        "    value: enabled\\n"
-        "  - name: " + credential_password_name + "\\n"
-        "    value: " + secret_reference + "\\n"
-        "credentials:\\n"
-        "  - key: " + credential_private_name + "\\n"
-        "    value: " + private_value + "\\n"
+        "env:\n"
+        "  - name: " + credential_token_name + "\n"
+        "    value: " + token_value + "\n"
+        "  - name: FEATURE_FLAG\n"
+        "    value: enabled\n"
+        "  - name: " + credential_password_name + "\n"
+        "    value: " + password_value + "\n"
+        "  - name: CI_TOKEN\n"
+        "    value: " + secret_reference + "\n"
+        "credentials:\n"
+        "  - key: " + credential_private_name + "\n"
+        "    value: " + private_value + "\n"
     )
     (tmp_path / "credential-lists.yml").write_text(document, encoding="utf-8")
     monkeypatch.setattr(check_no_secrets, "ROOT", tmp_path)
@@ -98,9 +100,10 @@ def test_secret_scanner_detects_credentials_in_yaml_name_value_lists(tmp_path, m
     findings = check_no_secrets.scan()
 
     assert any("credential-lists.yml:2: seed/private-key assignment" in item for item in findings)
-    assert any("credential-lists.yml:8: seed/private-key assignment" in item for item in findings)
+    assert any("credential-lists.yml:6: seed/private-key assignment" in item for item in findings)
+    assert any("credential-lists.yml:11: seed/private-key assignment" in item for item in findings)
     assert not any("credential-lists.yml:4:" in item for item in findings)
-    assert not any("credential-lists.yml:6:" in item for item in findings)
+    assert not any("credential-lists.yml:8:" in item for item in findings)
 
 
 def test_secret_scanner_detects_credentials_in_docs_android_and_private_key_files(
