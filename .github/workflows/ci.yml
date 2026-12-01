@@ -937,13 +937,14 @@ jobs:
               END IF;
           END
           $create_supabase_migration_probe_roles$;
-          -- The control-plane role inherits the disposable migration identity's
-          -- ADMIN OPTION on the protected role. This grants it the authority to
-          -- record the intended grantor without adding a second owner-role member.
-          GRANT atlas TO supabase_admin WITH ADMIN OPTION, INHERIT TRUE, SET FALSE;
+          -- Grant the control-plane actor ADMIN OPTION on this target role only
+          -- for the duration of the simulation. The temporary edge is removed
+          -- immediately after supabase_admin records the intended managed grant.
+          GRANT atlas_ledger_trigger_owner TO supabase_admin
+              WITH ADMIN OPTION, INHERIT FALSE, SET FALSE;
           SQL
-          # Connect as the control-plane identity itself. SET ROLE from atlas would
-          # not activate the target role's superuser authority or grantor identity.
+          # Connect as the control-plane identity itself so PostgreSQL records
+          # supabase_admin as the actual grantor, not as a caller-selected label.
           PGPASSWORD=test_password psql -X -v ON_ERROR_STOP=1 -h 127.0.0.1 -U supabase_admin -d postgres <<'SQL'
           SELECT session_user, current_user;
           DO $assert_control_plane_login$
@@ -956,6 +957,11 @@ jobs:
           GRANT atlas_ledger_trigger_owner TO postgres
               WITH ADMIN OPTION, INHERIT FALSE, SET FALSE
               GRANTED BY supabase_admin;
+          SQL
+          # Remove only the temporary bootstrap ADMIN OPTION. The independent
+          # postgres membership granted by supabase_admin must remain intact.
+          PGPASSWORD=test_password psql -X -v ON_ERROR_STOP=1 -h 127.0.0.1 -U atlas -d postgres <<'SQL'
+          REVOKE atlas_ledger_trigger_owner FROM supabase_admin GRANTED BY atlas;
           SELECT member_role.rolname AS member_role,
                  granted_role.rolname AS granted_role,
                  grantor_role.rolname AS grantor_role,
