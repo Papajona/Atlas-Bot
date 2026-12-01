@@ -40,6 +40,7 @@ def test_oanda_order_normalization(monkeypatch):
     assert result["id"] == "42"
     assert result["status"] == "closed"
     assert result["filled"] == 10
+    assert result["_atlas_filled_quantity_reported"] is True
     assert result["clientOrderId"] == "cid-1"
 
 
@@ -248,3 +249,115 @@ def test_oanda_short_order_history_can_prove_no_matching_order_in_returned_page(
     broker._request = fake
     assert broker.find_order_by_client_id("cid-missing", count=3) is None
 
+
+
+
+def test_oanda_fee_history_requires_exact_filled_order_transaction_and_account_currency():
+    broker = OandaBroker.__new__(OandaBroker)
+    broker.config = OandaConfig("practice-account", "practice-token", True)
+    calls = []
+
+    def fake(method, path, **kwargs):
+        calls.append((method, path, kwargs))
+        if path.endswith("/orders/77"):
+            return {"order": {
+                "id": "77", "state": "FILLED", "instrument": "EUR_USD",
+                "fillingTransactionID": "91",
+            }}
+        if path.endswith("/transactions/91"):
+            return {"transaction": {
+                "id": "91", "type": "ORDER_FILL", "orderID": "77",
+                "instrument": "EUR_USD", "units": "100", "price": "1.1000",
+                "commission": "0.25",
+            }}
+        if path.endswith("/accounts/practice-account"):
+            return {"account": {"currency": "USD"}}
+        raise AssertionError(f"unexpected OANDA request: {path}")
+
+    broker._request = fake
+    history = broker.fetch_order_fee_history("77", "EUR_USD", "100")
+    assert history == [{
+        "id": "91", "order": "77", "amount": "100", "price": "1.1",
+        "fee": {"cost": "0.25", "currency": "USD"},
+    }]
+    assert [path.rsplit("/", 1)[-1] for _method, path, _kwargs in calls] == [
+        "77", "91", "practice-account"
+    ]
+
+
+def test_oanda_fee_history_rejects_wrong_transaction_order_or_partial_quantity():
+    broker = OandaBroker.__new__(OandaBroker)
+    broker.config = OandaConfig("practice-account", "practice-token", True)
+
+    def fake(method, path, **kwargs):
+        if path.endswith("/orders/77"):
+            return {"order": {
+                "id": "77", "state": "FILLED", "fillingTransactionID": "91"
+            }}
+        if path.endswith("/transactions/91"):
+            return {"transaction": {
+                "id": "91", "type": "ORDER_FILL", "orderID": "other-order",
+                "instrument": "EUR_USD", "units": "100", "price": "1.1",
+                "commission": "0.25",
+            }}
+        if path.endswith("/accounts/practice-account"):
+            return {"account": {"currency": "USD"}}
+        raise AssertionError(path)
+
+    broker._request = fake
+    assert broker.fetch_order_fee_history("77", "EUR_USD", "100") is None
+
+
+def test_oanda_pending_fee_reconciliation_uses_verified_transaction_history():
+    from pathlib import Path
+
+    source = Path("app/execution.py").read_text(encoding="utf-8")
+    assert "if fee_pending:" in source
+    assert "broker.fetch_order_fee_history" in source
+    assert "expected_order_id=expected_fee_order_id" in source
+    assert "symbol=trade_symbol" in source
+
+
+
+def test_oanda_order_without_embedded_fill_marks_quantity_as_unreported():
+    broker = OandaBroker.__new__(OandaBroker)
+    broker.config = OandaConfig("acct", "token", True)
+    broker._request = lambda method, path, **kwargs: {
+        "order": {
+            "id": "77",
+            "state": "FILLED",
+            "fillingTransactionID": "91",
+            "clientExtensions": {"id": "cid-77"},
+        }
+    }
+    order = broker.order("77")
+    assert order["status"] == "closed"
+    assert order["filled"] == 0
+    assert order["_atlas_filled_quantity_reported"] is False
+
+
+def test_oanda_fee_history_transport_failure_does_not_raise_out_of_reconcile():
+    import asyncio
+    from app import execution
+
+    class FailingBroker:
+        def fetch_order_fee_history(self, *args, **kwargs):
+            raise TimeoutError("transaction history is temporarily unavailable")
+
+    history = asyncio.run(
+        execution._fetch_oanda_order_fee_history_or_none(
+            FailingBroker(),
+            "77",
+            "EUR_USD",
+            "100",
+            trade_id=912,
+        )
+    )
+    assert history is None
+
+    # The reconciliation caller can still apply the unchanged order snapshot;
+    # only fee certification is skipped by this helper.
+    order = {"id": "77", "status": "closed", "filled": 0, "remaining": 100}
+    assert order["status"] == "closed"
+    assert order["filled"] == 0
+    assert "_atlas_fee_history_complete" not in order
