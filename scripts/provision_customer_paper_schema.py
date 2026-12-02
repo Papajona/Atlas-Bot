@@ -61,6 +61,7 @@ SELECT current_database() || '|' || current_user || '|' ||
 
 ROLE_EXISTS_SQL = "SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname='atlas_customer_paper')::text;"
 ROLE_LOGIN_SQL = "SELECT COALESCE((SELECT rolcanlogin FROM pg_roles WHERE rolname='atlas_customer_paper'), false)::text;"
+SCHEMA_EXISTS_SQL = "SELECT (to_regnamespace('customer_paper') IS NOT NULL)::text;"
 
 
 def _role_login_verified(readback: str) -> bool:
@@ -407,6 +408,25 @@ def _psql(env: dict[str, str], *args: str) -> str:
     return result.stdout.strip()
 
 
+def _run_role_acl_repair(env: dict[str, str], temporary: Path) -> None:
+    """Revoke stale grants and restore the narrow paper allowlist without password rotation."""
+    with tempfile.NamedTemporaryFile(
+        mode="w",
+        encoding="utf-8",
+        prefix="atlas-paper-acl-",
+        suffix=".sql",
+        dir=temporary,
+        delete=False,
+    ) as repair_file:
+        repair_file.write(_role_acl_repair_sql())
+        repair_file.flush()
+        os.fchmod(repair_file.fileno(), 0o600)
+        repair_path = Path(repair_file.name)
+    try:
+        _psql(env, "-f", str(repair_path))
+    finally:
+        repair_path.unlink(missing_ok=True)
+
 
 def _schema_verification_checks(verification: list[str]) -> dict[str, bool]:
     """Turn the 14 read-only SQL observations into fail-closed provisioning gates."""
@@ -518,18 +538,7 @@ def main() -> int:
                         raise RuntimeError("Refusing ACL repair: current database role lacks CREATEROLE/SUPERUSER authority")
                     # Repair an activated role in place. Preserve its current password and
                     # Secret Manager URL; reset public access and restore paper-schema allowlists.
-                    with tempfile.NamedTemporaryFile(
-                        mode="w", encoding="utf-8", prefix="atlas-paper-acl-", suffix=".sql",
-                        dir=temporary, delete=False,
-                    ) as repair_file:
-                        repair_file.write(_role_acl_repair_sql())
-                        repair_file.flush()
-                        os.fchmod(repair_file.fileno(), 0o600)
-                        repair_path = Path(repair_file.name)
-                    try:
-                        _psql(env, "-f", str(repair_path))
-                    finally:
-                        repair_path.unlink(missing_ok=True)
+                    _run_role_acl_repair(env, Path(temporary))
                     repaired_identity = _psql(env, "-c", IDENTITY_SQL).split("|")
                     login_verified = _role_login_verified(_psql(env, "-c", ROLE_LOGIN_SQL))
                     if (
@@ -581,6 +590,12 @@ def main() -> int:
                 _psql(env, "-f", str(role_file_path))
             finally:
                 role_file_path.unlink(missing_ok=True)
+            # A migration-created NOLOGIN role may already have schema grants from
+            # an earlier provisioning attempt. Activating LOGIN must never expose
+            # those stale grants: repair the paper allowlist before validating or
+            # publishing the generated connection URI.
+            if _psql(env, "-c", SCHEMA_EXISTS_SQL).strip().lower() in {"t", "true"}:
+                _run_role_acl_repair(env, Path(temporary))
             verify_role = _psql(env, "-c", IDENTITY_SQL).split("|")
             login_verified = _role_login_verified(_psql(env, "-c", ROLE_LOGIN_SQL))
             if (
