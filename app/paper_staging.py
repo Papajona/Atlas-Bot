@@ -222,6 +222,10 @@ async def _primary_reader_preflight() -> dict[str, Any]:
                                OR has_table_privilege(current_user,c.oid,'TRUNCATE')
                                OR has_table_privilege(current_user,c.oid,'REFERENCES')
                                OR has_table_privilege(current_user,c.oid,'TRIGGER')
+                               OR has_any_column_privilege(current_user,c.oid,'INSERT')
+                               OR has_any_column_privilege(current_user,c.oid,'UPDATE')
+                               OR has_any_column_privilege(current_user,c.oid,'DELETE')
+                               OR has_any_column_privilege(current_user,c.oid,'REFERENCES')
                              ))
                              OR (c.relname <> 'app_state' AND (
                                has_table_privilege(current_user,c.oid,'SELECT')
@@ -231,6 +235,11 @@ async def _primary_reader_preflight() -> dict[str, Any]:
                                OR has_table_privilege(current_user,c.oid,'TRUNCATE')
                                OR has_table_privilege(current_user,c.oid,'REFERENCES')
                                OR has_table_privilege(current_user,c.oid,'TRIGGER')
+                               OR has_any_column_privilege(current_user,c.oid,'SELECT')
+                               OR has_any_column_privilege(current_user,c.oid,'INSERT')
+                               OR has_any_column_privilege(current_user,c.oid,'UPDATE')
+                               OR has_any_column_privilege(current_user,c.oid,'DELETE')
+                               OR has_any_column_privilege(current_user,c.oid,'REFERENCES')
                              ))
                            )) AS unexpected_public_table_privileges,
                        (SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
