@@ -1158,7 +1158,9 @@ def test_operator_can_activate_only_a_safe_migration_created_no_login_role():
     assert "ROLE_LOGIN_SQL" in source
     assert "if paper_role_ok.strip().lower() not in" in source
     assert "if already_login:" in source
-    assert "refusing to rotate its password" in source
+    assert "_role_public_acl_repair_sql()" in source
+    assert "No connection URI was written or rotated." in source
+    assert "preserve its current password" in source
     assert "_role_setup_sql(password, create_role=not role_exists)" in source
     assert "ROLE_LOGIN_SQL" in provisioner.__dict__
     activate_sql = provisioner._role_setup_sql("dummy", create_role=False)
