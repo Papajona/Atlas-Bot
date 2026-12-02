@@ -19,6 +19,10 @@ from pathlib import Path
 from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
+# Direct ``python scripts/eval_native_ai.py`` execution puts only the scripts
+# directory on sys.path. Add the repository root before any lazy ``app`` imports.
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
 CORPUS = ROOT / "tests" / "fixtures" / "native_ai_prompt_corpus.json"
 ALLOWED_ASSETS = {"crypto", "forex", "commodity"}
 ALLOWED_DIRECTIONS = {"LONG", "SHORT", "BOTH", "AUTO"}
