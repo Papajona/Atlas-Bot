@@ -75,7 +75,7 @@ def _is_alembic_migration_context_active() -> bool:
         # EnvironmentContext raises NameError; during env.py execution it resolves
         # to the active migration Config object.
         _ = alembic_context.config
-    except (AttributeError, NameError):
+    except (AttributeError, ImportError, NameError, RuntimeError):
         return False
     return True
 
