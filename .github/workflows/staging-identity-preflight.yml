@@ -343,18 +343,17 @@ jobs:
                      )),
                  has_schema_privilege(current_user,'public','USAGE'),
                  has_schema_privilege(current_user,'public','CREATE'),
-                 has_table_privilege(current_user,'public.customer_profiles','SELECT'),
                  has_table_privilege(current_user,'public.app_state','SELECT'),
                  (SELECT count(*) FROM pg_namespace n WHERE n.nspname NOT LIKE 'pg_%'
                    AND n.nspname <> 'information_schema' AND n.nspname <> 'public'
                    AND (has_schema_privilege(current_user,n.oid,'USAGE') OR has_schema_privilege(current_user,n.oid,'CREATE'))),
                  (SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
                    WHERE n.nspname='public' AND c.relkind IN ('r','p','v','m','f') AND (
-                     (c.relname IN ('customer_profiles','app_state') AND (
+                     (c.relname = 'app_state' AND (
                        has_table_privilege(current_user,c.oid,'INSERT') OR has_table_privilege(current_user,c.oid,'UPDATE')
                        OR has_table_privilege(current_user,c.oid,'DELETE') OR has_table_privilege(current_user,c.oid,'TRUNCATE')
                        OR has_table_privilege(current_user,c.oid,'REFERENCES') OR has_table_privilege(current_user,c.oid,'TRIGGER')))
-                     OR (c.relname NOT IN ('customer_profiles','app_state') AND (
+                     OR (c.relname <> 'app_state' AND (
                        has_table_privilege(current_user,c.oid,'SELECT') OR has_table_privilege(current_user,c.oid,'INSERT')
                        OR has_table_privilege(current_user,c.oid,'UPDATE') OR has_table_privilege(current_user,c.oid,'DELETE')
                        OR has_table_privilege(current_user,c.oid,'TRUNCATE') OR has_table_privilege(current_user,c.oid,'REFERENCES')
@@ -385,13 +384,12 @@ jobs:
               print(f"BLOCKED: {reason}; psql exit code {result.returncode}; raw DB output and credentials withheld")
               sys.exit(1)
           fields = result.stdout.strip().split("|")
-          if len(fields) != 22:
+          if len(fields) != 21:
               print("BLOCKED: primary identity query returned an unexpected shape")
               sys.exit(1)
           (db, role, session_role, read_only, can_login, superuser, create_role, create_db, replication,
-           bypass_rls, inherit, memberships, member_count, public_usage, public_create, read_profiles,
-           read_app_state, other_schema, unexpected_tables, public_sequences, callable_definers,
-           owned_tables) = fields
+           bypass_rls, inherit, memberships, member_count, public_usage, public_create, read_app_state,
+           other_schema, unexpected_tables, public_sequences, callable_definers, owned_tables) = fields
           def truth(v): return str(v).strip().lower() in {"t","true","1","yes"}
           if db != "postgres" or role != os.environ["STAGING_RUNTIME_DB_ROLE"] or session_role != role:
               raise SystemExit("BLOCKED: connected primary identity does not match the configured runtime role")
@@ -401,11 +399,11 @@ jobs:
               raise SystemExit("BLOCKED: primary runtime role has administrative privileges or cannot login")
           if not truth(bypass_rls) or truth(inherit) or int(memberships) or int(member_count):
               raise SystemExit("BLOCKED: primary runtime role must be NOINHERIT/BYPASSRLS, with no inherited roles or unsafe Supabase-managed membership")
-          if not truth(public_usage) or truth(public_create) or not truth(read_profiles) or not truth(read_app_state):
-              raise SystemExit("BLOCKED: primary runtime role lacks exact public-schema read-only access")
+          if not truth(public_usage) or truth(public_create) or not truth(read_app_state):
+              raise SystemExit("BLOCKED: primary runtime role lacks exact app_state-only public read access")
           if any(int(v) for v in (other_schema, unexpected_tables, public_sequences, callable_definers, owned_tables)):
               raise SystemExit("BLOCKED: primary runtime role can access non-allowlisted objects or owns public tables")
-          print(f"PASS: primary identity {role} is read-only, non-owner/non-admin, and can access only customer_profiles/app_state. no migration or write was executed by this preflight.")
+          print(f"PASS: primary identity {role} is read-only, non-owner/non-admin, and can read only app_state. customer_profiles access is not granted; no migration or write was executed by this preflight.")
           PY
 
       - name: Require deployed service readiness and full isolated-ledger preflight
