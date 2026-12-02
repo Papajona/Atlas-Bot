@@ -623,23 +623,54 @@ ALTER TABLE customer_paper.market_bar_budgets FORCE ROW LEVEL SECURITY;
 ALTER TABLE customer_paper.market_bar_allocations ENABLE ROW LEVEL SECURITY;
 ALTER TABLE customer_paper.market_bar_allocations FORCE ROW LEVEL SECURITY;
 
+REVOKE ALL PRIVILEGES ON SCHEMA customer_paper FROM PUBLIC;
 REVOKE ALL PRIVILEGES ON ALL TABLES IN SCHEMA customer_paper FROM PUBLIC;
 REVOKE ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA customer_paper FROM PUBLIC;
+ALTER DEFAULT PRIVILEGES IN SCHEMA customer_paper REVOKE ALL ON TABLES FROM PUBLIC;
+ALTER DEFAULT PRIVILEGES IN SCHEMA customer_paper REVOKE ALL ON SEQUENCES FROM PUBLIC;
+ALTER DEFAULT PRIVILEGES IN SCHEMA customer_paper REVOKE ALL ON FUNCTIONS FROM PUBLIC;
 DO $paper_grants$
 DECLARE
     role_name text := current_setting('app.paper_runtime_role', true);
     policy_table text;
+    restricted_role text;
+    relation_row record;
 BEGIN
-    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname='anon') THEN
-        EXECUTE 'REVOKE ALL ON SCHEMA customer_paper FROM anon';
-        EXECUTE 'REVOKE ALL ON ALL TABLES IN SCHEMA customer_paper FROM anon';
-        EXECUTE 'REVOKE ALL ON ALL SEQUENCES IN SCHEMA customer_paper FROM anon';
-    END IF;
-    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname='authenticated') THEN
-        EXECUTE 'REVOKE ALL ON SCHEMA customer_paper FROM authenticated';
-        EXECUTE 'REVOKE ALL ON ALL TABLES IN SCHEMA customer_paper FROM authenticated';
-        EXECUTE 'REVOKE ALL ON ALL SEQUENCES IN SCHEMA customer_paper FROM authenticated';
-    END IF;
+    FOREACH restricted_role IN ARRAY ARRAY[
+        'anon', 'authenticated', 'service_role', 'atlas_paper_reader'
+    ] LOOP
+        IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = restricted_role) THEN
+            EXECUTE format('REVOKE ALL ON SCHEMA customer_paper FROM %I', restricted_role);
+            EXECUTE format('REVOKE ALL ON ALL TABLES IN SCHEMA customer_paper FROM %I', restricted_role);
+            EXECUTE format('REVOKE ALL ON ALL SEQUENCES IN SCHEMA customer_paper FROM %I', restricted_role);
+            EXECUTE format('REVOKE ALL ON ALL FUNCTIONS IN SCHEMA customer_paper FROM %I', restricted_role);
+            EXECUTE format('ALTER DEFAULT PRIVILEGES IN SCHEMA customer_paper REVOKE ALL ON TABLES FROM %I', restricted_role);
+            EXECUTE format('ALTER DEFAULT PRIVILEGES IN SCHEMA customer_paper REVOKE ALL ON SEQUENCES FROM %I', restricted_role);
+            EXECUTE format('ALTER DEFAULT PRIVILEGES IN SCHEMA customer_paper REVOKE ALL ON FUNCTIONS FROM %I', restricted_role);
+            FOR relation_row IN
+                SELECT format('%I.%I', n.nspname, c.relname) AS qualified_name,
+                       string_agg(format('%I', a.attname), ', ' ORDER BY a.attnum) AS column_names
+                  FROM pg_class c
+                  JOIN pg_namespace n ON n.oid = c.relnamespace
+                  JOIN pg_attribute a ON a.attrelid = c.oid
+                 WHERE n.nspname = 'customer_paper'
+                   AND c.relkind IN ('r', 'p', 'v', 'f')
+                   AND a.attnum > 0
+                   AND NOT a.attisdropped
+                 GROUP BY n.nspname, c.relname
+            LOOP
+                EXECUTE format(
+                    'REVOKE ALL PRIVILEGES (%s) ON TABLE %s FROM %I',
+                    relation_row.column_names, relation_row.qualified_name, restricted_role
+                );
+            END LOOP;
+        END IF;
+    END LOOP;
+    -- Clear stale default privileges and grants from the runtime role before
+    -- restoring the explicitly reviewed object allowlist.
+    EXECUTE format('ALTER DEFAULT PRIVILEGES IN SCHEMA customer_paper REVOKE ALL ON TABLES FROM %I', role_name);
+    EXECUTE format('ALTER DEFAULT PRIVILEGES IN SCHEMA customer_paper REVOKE ALL ON SEQUENCES FROM %I', role_name);
+    EXECUTE format('ALTER DEFAULT PRIVILEGES IN SCHEMA customer_paper REVOKE ALL ON FUNCTIONS FROM %I', role_name);
     -- Remove any stale grants from previous/manual provisioning before re-applying the least-privilege contract.
     EXECUTE format('REVOKE ALL ON SCHEMA customer_paper FROM %I', role_name);
     EXECUTE format('REVOKE ALL ON ALL TABLES IN SCHEMA customer_paper FROM %I', role_name);
