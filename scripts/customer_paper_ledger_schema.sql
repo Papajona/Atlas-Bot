@@ -564,7 +564,7 @@ BEGIN
         END IF;
         EXECUTE format('DROP POLICY IF EXISTS customer_paper_tenant ON customer_paper.%I', policy_table);
         EXECUTE format(
-            'CREATE POLICY customer_paper_tenant ON customer_paper.%I FOR ALL TO %I USING (customer_id = (SELECT NULLIF(current_setting(''app.customer_id'', true), '''')::bigint)) WITH CHECK (customer_id = (SELECT NULLIF(current_setting(''app.customer_id'', true), '''')::bigint))',
+            'CREATE POLICY customer_paper_tenant ON customer_paper.%I FOR ALL TO %I USING (customer_id = (NULLIF((SELECT current_setting(''app.customer_id''::text, true) AS current_setting), ''''::text))::bigint) WITH CHECK (customer_id = (NULLIF((SELECT current_setting(''app.customer_id''::text, true) AS current_setting), ''''::text))::bigint)',
             policy_table, role_name
         );
     END LOOP;
