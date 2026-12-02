@@ -34,7 +34,7 @@ SELECT current_database() || '|' || current_user || '|' ||
        EXISTS (
           SELECT 1 FROM pg_roles r
           WHERE r.rolname='atlas_customer_paper'
-            AND r.rolcanlogin AND NOT r.rolsuper AND NOT r.rolinherit
+            AND NOT r.rolsuper AND NOT r.rolinherit
             AND NOT r.rolcreatedb AND NOT r.rolcreaterole
             AND NOT r.rolreplication AND NOT r.rolbypassrls
             AND NOT EXISTS (SELECT 1 FROM pg_auth_members m WHERE m.member=r.oid)
@@ -60,6 +60,7 @@ SELECT current_database() || '|' || current_user || '|' ||
 """
 
 ROLE_EXISTS_SQL = "SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname='atlas_customer_paper')::text;"
+ROLE_LOGIN_SQL = "SELECT COALESCE((SELECT rolcanlogin FROM pg_roles WHERE rolname='atlas_customer_paper'), false)::text;"
 
 
 # CREATE ROLE authority does not automatically confer authority to grant CONNECT.
@@ -240,19 +241,27 @@ def _connection_env(database_url: str, expected_ref: str, passfile: Path) -> dic
     return env
 
 
-def _role_setup_sql(password: str) -> str:
-    """Create the restricted role under Supabase's managed CREATEROLE behavior."""
+def _role_setup_sql(password: str, *, create_role: bool = True) -> str:
+    """Provision LOGIN only after the migration-created NOLOGIN role is verified."""
     escaped_password = password.replace("'", "''")
+    if create_role:
+        role_ddl = (
+            "CREATE ROLE atlas_customer_paper LOGIN NOINHERIT NOBYPASSRLS "
+            "NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION;\\n"
+        )
+    else:
+        role_ddl = (
+            "ALTER ROLE atlas_customer_paper LOGIN NOINHERIT NOBYPASSRLS "
+            "NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION;\\n"
+        )
     return (
-        "BEGIN;\n"
-        "CREATE ROLE atlas_customer_paper LOGIN NOINHERIT NOBYPASSRLS "
-        "NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION;\n"
-        # Supabase adds postgres as a non-inheriting, non-settable ADMIN OPTION
-        # member, granted by supabase_admin. The postgres role cannot revoke that
-        # platform-managed membership; IDENTITY_SQL validates its safe shape.
-        f"ALTER ROLE atlas_customer_paper PASSWORD '{escaped_password}';\n"
-        "GRANT CONNECT ON DATABASE postgres TO atlas_customer_paper;\n"
-        "COMMIT;\n"
+        "BEGIN;\\n"
+        + role_ddl
+        # Supabase may add postgres as a non-inheriting, non-settable ADMIN OPTION
+        # member, granted by supabase_admin. IDENTITY_SQL validates its safe shape.
+        + f"ALTER ROLE atlas_customer_paper PASSWORD '{escaped_password}';\\n"
+        + "GRANT CONNECT ON DATABASE postgres TO atlas_customer_paper;\\n"
+        + "COMMIT;\\n"
     )
 
 def _psql(env: dict[str, str], *args: str) -> str:
@@ -329,13 +338,19 @@ def main() -> int:
         if args.setup_role:
             role_exists = _psql(env, "-c", ROLE_EXISTS_SQL).strip().lower() in {"t", "true"}
             if role_exists:
-                raise RuntimeError("atlas_customer_paper already exists; inspect its attributes/ACLs instead of replacing its password")
+                if paper_role_ok.strip().lower() not in {"true", "t"}:
+                    raise RuntimeError("Refusing login provisioning: existing atlas_customer_paper role has unsafe attributes or memberships")
+                already_login = _psql(env, "-c", ROLE_LOGIN_SQL).strip().lower() in {"t", "true"}
+                if already_login:
+                    raise RuntimeError(
+                        "atlas_customer_paper already has LOGIN; refusing to rotate its password or replace its protected connection URI"
+                    )
             if can_manage_roles.strip().lower() not in {"true", "t"}:
-                raise RuntimeError("Refusing role creation: current database role lacks CREATEROLE/SUPERUSER authority")
+                raise RuntimeError("Refusing role provisioning: current database role lacks CREATEROLE/SUPERUSER authority")
             grant_authority = _psql(env, "-c", ROLE_GRANT_AUTHORITY_SQL).strip().lower()
             if grant_authority not in {"true", "t"}:
                 raise RuntimeError(
-                    "Refusing role creation: current database role must own the target database "
+                    "Refusing role provisioning: current database role must own the target database "
                     "or be a superuser to grant CONNECT"
                 )
             repo_root = Path(__file__).resolve().parents[1]
@@ -357,7 +372,7 @@ def main() -> int:
             # failure cannot leave an orphan role with a lost generated password.
             output_path.write_text(connection_uri + "\n", encoding="utf-8")
             output_path.chmod(0o600)
-            role_sql = _role_setup_sql(password)
+            role_sql = _role_setup_sql(password, create_role=not role_exists)
             with tempfile.NamedTemporaryFile(
                 mode="w", encoding="utf-8", prefix="atlas-paper-role-", suffix=".sql",
                 dir=temporary, delete=False,
@@ -385,6 +400,8 @@ def main() -> int:
             raise RuntimeError("Refusing DDL: current role lacks CREATE on the existing database")
         if paper_role_ok.strip().lower() not in {"true", "t"}:
             raise RuntimeError("Refusing DDL: atlas_customer_paper is missing or its role attributes/memberships are unsafe")
+        if _psql(env, "-c", ROLE_LOGIN_SQL).strip().lower() not in {"t", "true"}:
+            raise RuntimeError("Refusing DDL: atlas_customer_paper must have LOGIN before operator schema application")
         print("Backup evidence reference was supplied; this script does not independently verify the referenced backup.")
         _psql(
             env,
