@@ -53,6 +53,31 @@ REVOKE ALL PRIVILEGES ON ALL TABLES IN SCHEMA public FROM atlas_paper_reader;
 REVOKE ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA public FROM atlas_paper_reader;
 REVOKE ALL PRIVILEGES ON ALL FUNCTIONS IN SCHEMA public FROM atlas_paper_reader;
 
+DO $revoke_reader_column_acl$
+DECLARE
+    relation_row record;
+BEGIN
+    FOR relation_row IN
+        SELECT format('%I.%I', n.nspname, c.relname) AS qualified_name,
+               string_agg(format('%I', a.attname), ', ' ORDER BY a.attnum) AS column_names
+          FROM pg_class c
+          JOIN pg_namespace n ON n.oid = c.relnamespace
+          JOIN pg_attribute a ON a.attrelid = c.oid
+         WHERE n.nspname = 'public'
+           AND c.relkind IN ('r', 'p', 'v', 'f')
+           AND a.attnum > 0
+           AND NOT a.attisdropped
+         GROUP BY n.nspname, c.relname
+    LOOP
+        EXECUTE format(
+            'REVOKE ALL PRIVILEGES (%s) ON TABLE %s FROM atlas_paper_reader',
+            relation_row.column_names,
+            relation_row.qualified_name
+        );
+    END LOOP;
+END
+$revoke_reader_column_acl$;
+
 GRANT USAGE ON SCHEMA public TO atlas_paper_reader;
 GRANT SELECT ON TABLE public.app_state TO atlas_paper_reader;
 
@@ -64,7 +89,8 @@ BEGIN
     IF NOT has_table_privilege('atlas_paper_reader', 'public.app_state', 'SELECT') THEN
         RAISE EXCEPTION 'atlas_paper_reader is missing required app_state SELECT';
     END IF;
-    IF has_table_privilege('atlas_paper_reader', 'public.customer_profiles', 'SELECT') THEN
+    IF has_table_privilege('atlas_paper_reader', 'public.customer_profiles', 'SELECT')
+       OR has_any_column_privilege('atlas_paper_reader', 'public.customer_profiles', 'SELECT') THEN
         RAISE EXCEPTION 'atlas_paper_reader retains forbidden customer_profiles access';
     END IF;
 END
