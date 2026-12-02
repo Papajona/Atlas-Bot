@@ -114,6 +114,11 @@ def test_role_setup_accepts_only_supabase_managed_control_plane_membership():
     ) < sql.index("GRANT CONNECT ON DATABASE postgres TO atlas_customer_paper")
     assert "REVOKE atlas_customer_paper FROM CURRENT_USER;" not in sql
     assert "PASSWORD 'safe''password';" in sql
+    existing_no_login_role_sql = _role_setup_sql("safe'password", create_role=False)
+    assert "CREATE ROLE atlas_customer_paper" not in existing_no_login_role_sql
+    assert "ALTER ROLE atlas_customer_paper LOGIN NOINHERIT NOBYPASSRLS" in existing_no_login_role_sql
+    assert existing_no_login_role_sql.startswith("BEGIN;\n")
+    assert existing_no_login_role_sql.endswith("COMMIT;\n")
     assert "member_role.rolname='postgres'" in IDENTITY_SQL
     assert "grantor_role.rolname='supabase_admin'" in IDENTITY_SQL
     assert "to_jsonb(m) ? 'inherit_option'" in IDENTITY_SQL
@@ -789,7 +794,7 @@ def test_role_setup_preflights_database_grant_authority_before_generating_creden
         'output_path.write_text(connection_uri + "\\n", encoding="utf-8")'
     )
     assert setup.index("ROLE_GRANT_AUTHORITY_SQL") < setup.index(
-        "role_sql = _role_setup_sql(password)"
+        "role_sql = _role_setup_sql(password, create_role=not role_exists)"
     )
 
 def test_customer_paper_preflight_excludes_dedicated_schema_only_when_database_is_shared():
@@ -933,3 +938,40 @@ def test_auth_identity_migration_is_idempotent_after_operator_schema_provisionin
     assert "CREATE TABLE IF NOT EXISTS customer_paper.identities" in schema
     assert "START WITH 8100000000000000000 INCREMENT BY 1" in migration
     assert "START WITH 8100000000000000000 INCREMENT BY 1" in schema
+
+def test_supabase_paper_migration_bootstraps_schema_and_no_login_role_on_fresh_database():
+    migration = Path(
+        "supabase/migrations/20261202162954_atlas_customer_paper_equity_history_and_workspace_preferences.sql"
+    ).read_text(encoding="utf-8")
+
+    assert "CREATE ROLE atlas_customer_paper NOLOGIN NOINHERIT NOBYPASSRLS" in migration
+    assert "existing atlas_customer_paper role is not the reviewed least-privilege role" in migration
+    assert "CREATE SCHEMA IF NOT EXISTS customer_paper" in migration
+    for table in (
+        "accounts", "journals", "journal_lines", "orders", "order_events",
+        "fills", "position_events", "equity_snapshots", "workspace_preferences",
+        "identities", "market_bar_budgets", "market_bar_allocations",
+    ):
+        assert f"CREATE TABLE IF NOT EXISTS customer_paper.{table}" in migration
+    assert "CREATE OR REPLACE FUNCTION customer_paper.reject_mutation()" in migration
+    assert "CREATE POLICY customer_paper_identity_owner" in migration
+    assert "CREATE POLICY customer_paper_tenant" in migration
+    assert "\\\\set " not in migration
+    assert "current_setting('app.paper_runtime_role'" not in migration
+    assert "COMMIT;" not in migration
+    assert "CREATE ROLE atlas_customer_paper LOGIN" not in migration
+
+
+def test_operator_can_activate_only_a_safe_migration_created_no_login_role():
+    from scripts import provision_customer_paper_schema as provisioner
+
+    source = Path("scripts/provision_customer_paper_schema.py").read_text(encoding="utf-8")
+    assert "ROLE_LOGIN_SQL" in source
+    assert "if paper_role_ok.strip().lower() not in" in source
+    assert "if already_login:" in source
+    assert "refusing to rotate its password" in source
+    assert "_role_setup_sql(password, create_role=not role_exists)" in source
+    assert "ROLE_LOGIN_SQL" in provisioner.__dict__
+    activate_sql = provisioner._role_setup_sql("dummy", create_role=False)
+    assert "ALTER ROLE atlas_customer_paper LOGIN" in activate_sql
+    assert "CREATE ROLE atlas_customer_paper" not in activate_sql
