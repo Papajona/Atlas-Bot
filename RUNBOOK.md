@@ -122,7 +122,7 @@ For a repeatable protected run, configure `ATLAS_OANDA_ARCHIVE_BUCKET`, `ATLAS_O
 
 ## Dedicated production and audit database identities
 
-The existing staging primary login \`atlas_paper_reader\` remains strictly read-only and limited to \`customer_profiles\` and \`app_state\`. Never widen it to support production or auditing.
+The existing staging primary login \`atlas_paper_reader\` remains strictly read-only and limited to \`app_state\` only; it has no access to \`customer_profiles\`. Never widen it to support production or auditing.
 
 Only after a verified backup and restore, and after the database reaches Alembic head `0069_customer_equity_history_and_workspace_preferences`, provision these separate identities with an administrative PostgreSQL session:
 
