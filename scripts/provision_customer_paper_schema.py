@@ -517,7 +517,7 @@ def main() -> int:
                     if can_manage_roles.strip().lower() not in {"true", "t"}:
                         raise RuntimeError("Refusing ACL repair: current database role lacks CREATEROLE/SUPERUSER authority")
                     # Repair an activated role in place. Preserve its current password and
-                    # Secret Manager URL; only remove stale direct grants in public schema.
+                    # Secret Manager URL; reset public access and restore paper-schema allowlists.
                     with tempfile.NamedTemporaryFile(
                         mode="w", encoding="utf-8", prefix="atlas-paper-acl-", suffix=".sql",
                         dir=temporary, delete=False,
@@ -538,7 +538,7 @@ def main() -> int:
                         or not login_verified
                     ):
                         raise RuntimeError("Existing paper role ACL repair did not pass safe-attribute and LOGIN read-back verification; keep paper trading disabled")
-                    print("PASS: existing paper role retains LOGIN and its password; stale public-schema grants were revoked and verified.")
+                    print("PASS: existing paper role retains LOGIN and its password; public ACLs were cleared and paper grants restored.")
                     print("No connection URI was written or rotated. Existing Secret Manager credentials remain unchanged.")
                     return 0
             if can_manage_roles.strip().lower() not in {"true", "t"}:
