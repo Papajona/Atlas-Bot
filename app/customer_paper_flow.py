@@ -23,6 +23,7 @@ from .paper_execution_model import (
 )
 from .customer_paper_ledger import (
     CustomerPaperLedgerBlocked,
+    CustomerPaperLedgerInvariantError,
     get_customer_paper_balances,
     post_customer_paper_journal,
 )
@@ -683,6 +684,8 @@ async def _fill_open_order(
             base_volume=market["base_volume"],
             participation_rate=str(participation_rate),
         ), "register paper market-bar budget")
+    except CustomerPaperLedgerInvariantError:
+        raise
     except (CustomerPaperLedgerBlocked, CustomerPaperOrderConflict, ValueError) as exc:
         raise CustomerPaperFlowBlocked(f"Shared paper market-bar budget is unavailable: {exc}") from exc
 
