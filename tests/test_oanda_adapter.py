@@ -437,3 +437,48 @@ def test_oanda_cross_currency_practice_fee_fails_closed_without_valid_conversion
 
         broker._request = fake
         assert broker.fetch_order_fee_history("77", "EUR_GBP", "100") is None
+
+def test_oanda_cross_currency_fee_history_reaches_verified_quote_fee_reconciliation():
+    from app import execution
+
+    broker = OandaBroker.__new__(OandaBroker)
+    broker.config = OandaConfig("practice-account", "practice-token", True)
+
+    def fake(method, path, **kwargs):
+        if path.endswith("/orders/77"):
+            return {"order": {
+                "id": "77", "state": "FILLED", "instrument": "EUR_GBP",
+                "fillingTransactionID": "91",
+            }}
+        if path.endswith("/transactions/91"):
+            return {"transaction": {
+                "id": "91", "type": "ORDER_FILL", "orderID": "77",
+                "instrument": "EUR_GBP", "units": "100", "price": "0.8500",
+                "commission": "0.25",
+                "homeConversionFactors": {"lossQuoteHome": "1.25"},
+            }}
+        if path.endswith("/accounts/practice-account"):
+            return {"account": {"currency": "USD"}}
+        raise AssertionError(path)
+
+    broker._request = fake
+    history = broker.fetch_order_fee_history("77", "EUR_GBP", "100")
+    order = {
+        "id": "77",
+        "status": "closed",
+        "filled": 0,
+        "_atlas_filled_quantity_reported": False,
+    }
+
+    verified = execution._merge_verified_oanda_fee_history(
+        order,
+        history,
+        expected_order_id="77",
+        stored_filled_quantity="100",
+        symbol="EUR_GBP",
+    )
+
+    assert verified is not None
+    assert verified["fees"] == [{"cost": "0.2", "currency": "GBP"}]
+    assert verified["_atlas_fee_history_complete"] is True
+
