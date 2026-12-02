@@ -1176,3 +1176,113 @@ def test_existing_paper_identity_sequence_is_resynced_above_all_tenant_tables():
         assert "customer paper tenant ID space is exhausted" in sync
         for table in tenant_tables:
             assert f"FROM customer_paper.{table}" in sync
+
+@pytest.mark.postgres
+@pytest.mark.skipif(
+    not os.getenv("ATLAS_POSTGRES_URL"),
+    reason="requires the disposable PostgreSQL database provisioned by the mandatory customer-paper CI gate",
+)
+@pytest.mark.parametrize(
+    "schema_path",
+    [
+        "scripts/customer_paper_ledger_schema.sql",
+        "supabase/migrations/20261202162954_atlas_customer_paper_equity_history_and_workspace_preferences.sql",
+        "supabase/migrations/20261202164456_atlas_customer_paper_auth_identities.sql",
+    ],
+)
+def test_identity_sequence_sync_executes_against_order_only_legacy_tenant(schema_path):
+    """Execute each real sequence-sync DO block and prove a new user gets a higher tenant ID."""
+    import asyncio
+    import uuid
+
+    import asyncpg
+
+    root = Path(__file__).resolve().parents[1]
+    source = (root / schema_path).read_text(encoding="utf-8")
+    marker = "DO $atlas_paper_identity_sequence_sync$"
+    terminator = "$atlas_paper_identity_sequence_sync$;"
+    assert source.count(marker) == 1
+    sync_block = marker + source.split(marker, 1)[1].split(terminator, 1)[0] + terminator
+
+    dsn = os.environ["ATLAS_POSTGRES_URL"].replace(
+        "postgresql+asyncpg://", "postgresql://", 1
+    )
+    schema_name = f"atlas_identity_sync_{uuid.uuid4().hex[:12]}"
+    quoted_schema = '"' + schema_name + '"'
+    sequence_regclass = f'"{schema_name}".identities_customer_id_seq'
+    tenant_tables = (
+        "accounts",
+        "journals",
+        "journal_lines",
+        "orders",
+        "fills",
+        "order_events",
+        "position_events",
+        "equity_snapshots",
+        "workspace_preferences",
+    )
+
+    async def run():
+        connection = await asyncpg.connect(dsn)
+        transaction = connection.transaction()
+        await transaction.start()
+        try:
+            await connection.execute(f"CREATE SCHEMA {quoted_schema}")
+            for table in tenant_tables:
+                await connection.execute(
+                    f"CREATE TABLE {quoted_schema}.\"{table}\" (customer_id bigint NOT NULL)"
+                )
+            await connection.execute(
+                f"""
+                CREATE TABLE {quoted_schema}.identities (
+                    customer_id bigint GENERATED ALWAYS AS IDENTITY
+                        (START WITH 8100000000000000000 INCREMENT BY 1) PRIMARY KEY,
+                    auth_user_id uuid NOT NULL UNIQUE
+                )
+                """
+            )
+
+            # A legacy tenant has order rows but no account row. Its numeric ID
+            # overlaps the new Auth identity namespace unless the sequence repair
+            # considers orders independently of accounts.
+            legacy_customer_id = 8100000000000009000
+            existing_identity_id = await connection.fetchval(
+                f"INSERT INTO {quoted_schema}.identities(auth_user_id) "
+                "VALUES ($1) RETURNING customer_id",
+                uuid.uuid4(),
+            )
+            await connection.execute(
+                f"INSERT INTO {quoted_schema}.orders(customer_id) VALUES ($1)",
+                legacy_customer_id,
+            )
+            account_rows = await connection.fetchval(
+                f"SELECT count(*) FROM {quoted_schema}.accounts"
+            )
+            assert account_rows == 0
+            assert existing_identity_id < legacy_customer_id
+
+            # Rewind an already-existing sequence to mimic a previously
+            # provisioned schema whose identity sequence predates legacy orders.
+            await connection.fetchval(
+                "SELECT setval($1::regclass, $2, false)",
+                sequence_regclass,
+                8100000000000000000,
+            )
+
+            # Retarget only the schema identifier; execute the exact production
+            # DO block as committed in each of the three SQL entry points.
+            executable = sync_block.replace("customer_paper.", f'"{schema_name}".')
+            await connection.execute(executable)
+
+            new_identity_id = await connection.fetchval(
+                f"INSERT INTO {quoted_schema}.identities(auth_user_id) "
+                "VALUES ($1) RETURNING customer_id",
+                uuid.uuid4(),
+            )
+            assert new_identity_id > legacy_customer_id
+            assert new_identity_id > existing_identity_id
+        finally:
+            await transaction.rollback()
+            await connection.close()
+
+    asyncio.run(run())
