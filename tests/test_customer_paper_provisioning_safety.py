@@ -1169,6 +1169,7 @@ def test_existing_paper_identity_sequence_is_resynced_above_all_tenant_tables():
         assert "FROM customer_paper.identities" in sync
         assert "FROM customer_paper.identities_customer_id_seq" in sync
         assert "CASE WHEN is_called THEN last_value ELSE last_value - 1 END" in sync
+        assert "LOCK TABLE customer_paper.identities IN ACCESS EXCLUSIVE MODE" in sync
         assert "PERFORM setval(" in sync
         assert "'customer_paper.identities_customer_id_seq'::regclass" in sync
         assert "next_customer_id" in sync
@@ -1203,6 +1204,7 @@ def test_identity_sequence_sync_executes_against_order_only_legacy_tenant(schema
     terminator = "$atlas_paper_identity_sequence_sync$;"
     assert source.count(marker) == 1
     sync_block = marker + source.split(marker, 1)[1].split(terminator, 1)[0] + terminator
+    assert "LOCK TABLE customer_paper.identities IN ACCESS EXCLUSIVE MODE" in sync_block
 
     dsn = os.environ["ATLAS_POSTGRES_URL"].replace(
         "postgresql+asyncpg://", "postgresql://", 1
