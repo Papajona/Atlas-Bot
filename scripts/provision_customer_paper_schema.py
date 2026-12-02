@@ -70,7 +70,7 @@ def _role_login_verified(readback: str) -> bool:
 
 
 def _role_acl_repair_sql() -> str:
-    """Restore the paper runtime's exact ACL allowlist without rotating its credential."""
+    """Revoke stale public access and restore the exact paper allowlist if its schema exists."""
     return """BEGIN;
 REVOKE ALL PRIVILEGES ON SCHEMA public FROM atlas_customer_paper;
 REVOKE ALL PRIVILEGES ON ALL TABLES IN SCHEMA public FROM atlas_customer_paper;
@@ -101,15 +101,33 @@ BEGIN
 END
 $revoke_public_column_acl$;
 
-REVOKE ALL PRIVILEGES ON SCHEMA customer_paper FROM atlas_customer_paper;
-REVOKE ALL PRIVILEGES ON ALL TABLES IN SCHEMA customer_paper FROM atlas_customer_paper;
-REVOKE ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA customer_paper FROM atlas_customer_paper;
-REVOKE ALL PRIVILEGES ON ALL FUNCTIONS IN SCHEMA customer_paper FROM atlas_customer_paper;
-
-DO $revoke_paper_column_acl$
+DO $repair_paper_schema_acl$
 DECLARE
     relation_row record;
+    policy_table text;
 BEGIN
+    -- A role may be activated before the base paper migrations are applied.
+    -- In that case the public ACL reset above is still useful, but paper-schema
+    -- statements must be skipped instead of aborting on a missing namespace.
+    IF to_regnamespace('customer_paper') IS NULL THEN
+        RETURN;
+    END IF;
+
+    EXECUTE 'REVOKE ALL PRIVILEGES ON SCHEMA customer_paper FROM PUBLIC';
+    EXECUTE 'REVOKE ALL PRIVILEGES ON ALL TABLES IN SCHEMA customer_paper FROM PUBLIC';
+    EXECUTE 'REVOKE ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA customer_paper FROM PUBLIC';
+    EXECUTE 'ALTER DEFAULT PRIVILEGES IN SCHEMA customer_paper REVOKE ALL ON TABLES FROM PUBLIC';
+    EXECUTE 'ALTER DEFAULT PRIVILEGES IN SCHEMA customer_paper REVOKE ALL ON SEQUENCES FROM PUBLIC';
+    EXECUTE 'ALTER DEFAULT PRIVILEGES IN SCHEMA customer_paper REVOKE ALL ON FUNCTIONS FROM PUBLIC';
+
+    EXECUTE 'REVOKE ALL PRIVILEGES ON SCHEMA customer_paper FROM atlas_customer_paper';
+    EXECUTE 'REVOKE ALL PRIVILEGES ON ALL TABLES IN SCHEMA customer_paper FROM atlas_customer_paper';
+    EXECUTE 'REVOKE ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA customer_paper FROM atlas_customer_paper';
+    EXECUTE 'REVOKE ALL PRIVILEGES ON ALL FUNCTIONS IN SCHEMA customer_paper FROM atlas_customer_paper';
+    EXECUTE 'ALTER DEFAULT PRIVILEGES IN SCHEMA customer_paper REVOKE ALL ON TABLES FROM atlas_customer_paper';
+    EXECUTE 'ALTER DEFAULT PRIVILEGES IN SCHEMA customer_paper REVOKE ALL ON SEQUENCES FROM atlas_customer_paper';
+    EXECUTE 'ALTER DEFAULT PRIVILEGES IN SCHEMA customer_paper REVOKE ALL ON FUNCTIONS FROM atlas_customer_paper';
+
     FOR relation_row IN
         SELECT format('%I.%I', n.nspname, c.relname) AS qualified_name,
                string_agg(format('%I', a.attname), ', ' ORDER BY a.attnum) AS column_names
@@ -128,40 +146,40 @@ BEGIN
             relation_row.qualified_name
         );
     END LOOP;
-END
-$revoke_paper_column_acl$;
 
-GRANT USAGE ON SCHEMA customer_paper TO atlas_customer_paper;
-DO $restore_paper_allowlist$
-DECLARE
-    policy_table text;
-BEGIN
+    EXECUTE 'GRANT USAGE ON SCHEMA customer_paper TO atlas_customer_paper';
     FOREACH policy_table IN ARRAY ARRAY[
         'accounts','journals','journal_lines','orders','order_events','fills',
-        'position_events','equity_snapshots','workspace_preferences'
+        'position_events','equity_snapshots'
     ] LOOP
-        IF policy_table = 'workspace_preferences' THEN
-            EXECUTE format(
-                'GRANT SELECT, INSERT, UPDATE ON customer_paper.%I TO atlas_customer_paper',
-                policy_table
-            );
-        ELSE
+        IF to_regclass('customer_paper.' || quote_ident(policy_table)) IS NOT NULL THEN
             EXECUTE format(
                 'GRANT SELECT, INSERT ON customer_paper.%I TO atlas_customer_paper',
                 policy_table
             );
         END IF;
     END LOOP;
-    GRANT SELECT, INSERT ON customer_paper.identities TO atlas_customer_paper;
-    GRANT SELECT, INSERT ON customer_paper.market_bar_budgets TO atlas_customer_paper;
-    GRANT SELECT, INSERT ON customer_paper.market_bar_allocations TO atlas_customer_paper;
-    GRANT EXECUTE ON FUNCTION customer_paper.verify_market_bar_capacity_guards()
-        TO atlas_customer_paper;
-    GRANT USAGE ON ALL SEQUENCES IN SCHEMA customer_paper TO atlas_customer_paper;
+    IF to_regclass('customer_paper.workspace_preferences') IS NOT NULL THEN
+        EXECUTE 'GRANT SELECT, INSERT, UPDATE ON customer_paper.workspace_preferences TO atlas_customer_paper';
+    END IF;
+    IF to_regclass('customer_paper.identities') IS NOT NULL THEN
+        EXECUTE 'GRANT SELECT, INSERT ON customer_paper.identities TO atlas_customer_paper';
+    END IF;
+    IF to_regclass('customer_paper.market_bar_budgets') IS NOT NULL THEN
+        EXECUTE 'GRANT SELECT, INSERT ON customer_paper.market_bar_budgets TO atlas_customer_paper';
+    END IF;
+    IF to_regclass('customer_paper.market_bar_allocations') IS NOT NULL THEN
+        EXECUTE 'GRANT SELECT, INSERT ON customer_paper.market_bar_allocations TO atlas_customer_paper';
+    END IF;
+    IF to_regprocedure('customer_paper.verify_market_bar_capacity_guards()') IS NOT NULL THEN
+        EXECUTE 'GRANT EXECUTE ON FUNCTION customer_paper.verify_market_bar_capacity_guards() TO atlas_customer_paper';
+    END IF;
+    EXECUTE 'GRANT USAGE ON ALL SEQUENCES IN SCHEMA customer_paper TO atlas_customer_paper';
 END
-$restore_paper_allowlist$;
+$repair_paper_schema_acl$;
 COMMIT;
 """
+
 
 
 # CREATE ROLE authority does not automatically confer authority to grant CONNECT.
