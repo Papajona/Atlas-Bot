@@ -331,7 +331,6 @@ async def get_existing_customer(
     authorization: str | None,
     db=None,
     require_aal2: bool = True,
-    allow_identity_review_summary: bool = False,
 ):
     """Resolve an AAL2 user only inside the isolated paper-ledger identity namespace.
 
@@ -350,6 +349,14 @@ async def get_existing_customer(
     try:
         customer_id = await get_customer_paper_identity(auth_user_id=auth_user_id)
     except CustomerPaperLedgerUnavailable as exc:
+        raise HTTPException(
+            503, "Customer paper identity service is temporarily unavailable"
+        ) from exc
+    except SQLAlchemyError as exc:
+        # Identity storage outages are retryable; SQL permission/query/schema
+        # defects must remain server errors and must never be disguised as outages.
+        if not is_transient_database_error(exc):
+            raise
         raise HTTPException(
             503, "Customer paper identity service is temporarily unavailable"
         ) from exc
@@ -741,7 +748,7 @@ async def paper_customer_me(authorization: str | None = Header(default=None)):
         # Summary is read-only: show the authenticated user's own Auth PII and
         # an explicit review flag without granting paper-ledger access.
         profile, claims = await get_existing_customer(
-            authorization, db, allow_identity_review_summary=True
+            authorization, db
         )
     # Resolve display PII from the authoritative Supabase Auth user. The paper
     # tenant ID comes from customer_paper.identities, not public customer_profiles.
@@ -757,7 +764,7 @@ async def paper_customer_me(authorization: str | None = Header(default=None)):
         "email": str(user.get("email") or ""),
         "display_name": str(metadata.get("full_name") or metadata.get("name") or "")[:160],
         "status": profile.status,
-        "identity_review_required": False,
+        "identity_review_required": bool(profile.identity_review_required),
     }
 
 
