@@ -11,7 +11,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 from sqlalchemy import text
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.exc import OperationalError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from app.schemas import MarketRequest
@@ -495,7 +495,7 @@ def test_paper_customer_auth_requires_a_provisioned_paper_identity_and_never_sel
 
 
 
-@pytest.mark.parametrize("failure_kind", ["paper_ledger_unavailable", "sqlalchemy_error"])
+@pytest.mark.parametrize("failure_kind", ["paper_ledger_unavailable", "sqlalchemy_operational_error"])
 def test_paper_customer_auth_maps_identity_storage_outage_to_503(monkeypatch, failure_kind):
     auth_user_id = "8e9c7e76-f8b6-4caa-96c4-0e451f4e2fb7"
 
@@ -507,7 +507,7 @@ def test_paper_customer_auth_maps_identity_storage_outage_to_503(monkeypatch, fa
             raise paper_staging.CustomerPaperLedgerUnavailable(
                 "internal database detail must not be disclosed"
             )
-        raise SQLAlchemyError("database connection details must not be disclosed")
+        raise OperationalError("SELECT", {}, Exception("database connection details must not be disclosed"))
 
     monkeypatch.setattr(paper_staging, "customer_claims", verified_claims)
     monkeypatch.setattr(paper_staging, "get_customer_paper_identity", unavailable_identity)
@@ -1382,7 +1382,7 @@ def test_existing_customer_maps_paper_ledger_outage_to_service_unavailable(monke
 def test_primary_reader_preflight_distinguishes_database_outage(monkeypatch):
     class BrokenEngine:
         def connect(self):
-            raise SQLAlchemyError("secret primary database diagnostic")
+            raise OperationalError("SELECT", {}, Exception("secret primary database diagnostic"))
 
     monkeypatch.setattr(paper_staging, "engine", BrokenEngine())
     result = asyncio.run(paper_staging._primary_reader_preflight())
@@ -1406,15 +1406,24 @@ def test_paper_staging_ledger_invariant_is_not_reported_as_temporary_outage():
 
 def test_paper_staging_database_errors_use_neutral_dependency_message():
     response = asyncio.run(
-        paper_staging._paper_database_unavailable_handler(
+        paper_staging._paper_database_error_handler(
             None,
-            SQLAlchemyError("private primary DB detail"),
+            OperationalError("SELECT", {}, Exception("private primary DB detail")),
         )
     )
     assert response.status_code == 503
     assert b"private primary DB detail" not in response.body
     assert b"Staging database dependency" in response.body
 
+    query_failure = asyncio.run(
+        paper_staging._paper_database_error_handler(
+            None,
+            SQLAlchemyError("private SQL query defect"),
+        )
+    )
+    assert query_failure.status_code == 500
+    assert b"private SQL query defect" not in query_failure.body
+    assert b"database operation failed" in query_failure.body
 
 def test_paper_portfolio_database_outage_returns_service_unavailable(monkeypatch):
     async def existing_customer(_authorization, _db, *, require_aal2=True):
@@ -1426,7 +1435,7 @@ def test_paper_portfolio_database_outage_returns_service_unavailable(monkeypatch
 
     async def unavailable_balances(*, customer_id):
         assert customer_id == 314
-        raise SQLAlchemyError("simulated paper ledger database outage")
+        raise OperationalError("SELECT", {}, Exception("simulated paper ledger database outage"))
 
     class FakeSession:
         async def __aenter__(self):
