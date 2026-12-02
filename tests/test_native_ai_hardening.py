@@ -200,3 +200,44 @@ def test_benchmark_numeric_comparison_rejects_huge_values_without_overflow():
     assert _close(0.005, 0.005)
     assert not _close(huge, 0.005)
     assert not _close(0.005, huge)
+
+
+def test_benchmark_timeframe_validation_uses_the_application_contract():
+    from app.strategy_ai import ALLOWED_TIMEFRAMES
+    from scripts.eval_native_ai import _validate_expected_labels
+
+    for timeframe in ALLOWED_TIMEFRAMES:
+        _validate_expected_labels("supported", {"timeframes": [timeframe]})
+
+    for timeframe in ("2h", "8h"):
+        with pytest.raises(ValueError, match="timeframe"):
+            _validate_expected_labels("unsupported", {"timeframes": [timeframe]})
+
+
+def test_benchmark_loader_wraps_python_huge_integer_json_parse_limit(tmp_path):
+    from scripts.eval_native_ai import _load_dataset
+
+    path = tmp_path / "oversized-integer.json"
+    huge_integer = "9" * 5000
+    path.write_text(
+        '[{"id":"case-1","prompt":"test","expect":{"risk_per_trade":'
+        + huge_integer
+        + "}}]",
+        encoding="utf-8",
+    )
+
+    with pytest.raises(ValueError, match="Dataset must be valid UTF-8 JSON"):
+        _load_dataset(path)
+
+
+def test_benchmark_scoring_rejects_huge_integer_without_overflow():
+    from scripts.eval_native_ai import _score_case
+
+    checks, failures = _score_case(
+        {"id": "huge-label", "expect": {"risk_per_trade": 10 ** 400}},
+        {"risk_per_trade": 0.005},
+        check_contract=False,
+    )
+
+    assert checks == [{"field": "risk_per_trade", "passed": False}]
+    assert failures == ["field mismatch: risk_per_trade"]
