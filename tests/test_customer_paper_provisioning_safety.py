@@ -413,6 +413,9 @@ def test_provision_verifier_matches_all_twelve_current_schema_tables_and_policy_
     assert "current_setting(''app.customer_id''::text, true) AS current_setting" in schema
     assert "current_setting(''app.auth_user_id''::text, true) AS current_setting" in schema
     assert "START WITH 8100000000000000000" in schema
+    assert "DO $atlas_paper_identity_range$" in schema
+    assert "MAX(customer_id)" in schema
+    assert "existing_max >= 8100000000000000000" in schema
 
     assert "'market_bar_budgets','market_bar_allocations'" in VERIFY_SQL
     assert "policyname='customer_paper_tenant'" in VERIFY_SQL
