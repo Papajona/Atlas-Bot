@@ -247,21 +247,21 @@ def _role_setup_sql(password: str, *, create_role: bool = True) -> str:
     if create_role:
         role_ddl = (
             "CREATE ROLE atlas_customer_paper LOGIN NOINHERIT NOBYPASSRLS "
-            "NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION;\\n"
+            "NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION;\n"
         )
     else:
         role_ddl = (
             "ALTER ROLE atlas_customer_paper LOGIN NOINHERIT NOBYPASSRLS "
-            "NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION;\\n"
+            "NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION;\n"
         )
     return (
-        "BEGIN;\\n"
+        "BEGIN;\n"
         + role_ddl
         # Supabase may add postgres as a non-inheriting, non-settable ADMIN OPTION
         # member, granted by supabase_admin. IDENTITY_SQL validates its safe shape.
-        + f"ALTER ROLE atlas_customer_paper PASSWORD '{escaped_password}';\\n"
-        + "GRANT CONNECT ON DATABASE postgres TO atlas_customer_paper;\\n"
-        + "COMMIT;\\n"
+        + f"ALTER ROLE atlas_customer_paper PASSWORD '{escaped_password}';\n"
+        + "GRANT CONNECT ON DATABASE postgres TO atlas_customer_paper;\n"
+        + "COMMIT;\n"
     )
 
 def _psql(env: dict[str, str], *args: str) -> str:
