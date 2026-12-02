@@ -31,6 +31,8 @@ from .db import AppState, SessionLocal, engine
 from .customer_paper_api import _paper_feature_flags, build_customer_paper_router
 from .customer_paper_ledger import (
     CustomerPaperLedgerBlocked,
+    CustomerPaperLedgerUnavailable,
+    CustomerPaperLedgerInvariantError,
     get_customer_paper_balances,
     get_customer_paper_equity_history,
     get_customer_paper_identity,
@@ -243,6 +245,8 @@ async def _primary_reader_preflight() -> dict[str, Any]:
                            AND c.relowner = r.oid) AS owned_public_tables
                 FROM pg_roles r WHERE r.rolname=current_user
             """))).mappings().one()
+    except SQLAlchemyError:
+        return {"status": "BLOCKED", "reason": "PRIMARY_DATABASE_UNAVAILABLE"}
     except Exception:
         return {"status": "BLOCKED", "reason": "PRIMARY_READ_ONLY_IDENTITY_UNAVAILABLE"}
 
@@ -330,10 +334,9 @@ async def get_existing_customer(
 
     try:
         customer_id = await get_customer_paper_identity(auth_user_id=auth_user_id)
-    except (CustomerPaperLedgerBlocked, SQLAlchemyError) as exc:
-        # Identity lookups depend on the isolated paper database. A transient
-        # database outage is a service-unavailable condition, not an unhandled
-        # exception that leaks out as an HTTP 500.
+    except (CustomerPaperLedgerUnavailable, SQLAlchemyError) as exc:
+        # Only an explicit ledger-unavailable signal or database transport error is
+        # temporary. Invariant failures are allowed to surface as server errors.
         raise HTTPException(
             503, "Customer paper identity service is temporarily unavailable"
         ) from exc
@@ -386,13 +389,33 @@ app = FastAPI(
 )
 
 
+@app.exception_handler(CustomerPaperLedgerUnavailable)
+async def _paper_ledger_unavailable_handler(
+    _request: Request, _exc: CustomerPaperLedgerUnavailable
+) -> JSONResponse:
+    return JSONResponse(
+        status_code=503,
+        content={"detail": "Customer paper ledger is temporarily unavailable"},
+    )
+
+
+@app.exception_handler(CustomerPaperLedgerInvariantError)
+async def _paper_ledger_invariant_handler(
+    _request: Request, _exc: CustomerPaperLedgerInvariantError
+) -> JSONResponse:
+    return JSONResponse(
+        status_code=500,
+        content={"detail": "Customer paper ledger consistency check failed"},
+    )
+
+
 @app.exception_handler(CustomerPaperLedgerBlocked)
 async def _paper_ledger_blocked_handler(
     _request: Request, _exc: CustomerPaperLedgerBlocked
 ) -> JSONResponse:
     return JSONResponse(
-        status_code=503,
-        content={"detail": "Customer paper ledger is temporarily unavailable"},
+        status_code=500,
+        content={"detail": "Customer paper ledger operation failed its safety checks"},
     )
 
 
@@ -402,7 +425,7 @@ async def _paper_database_unavailable_handler(
 ) -> JSONResponse:
     return JSONResponse(
         status_code=503,
-        content={"detail": "Customer paper database is temporarily unavailable"},
+        content={"detail": "Staging database dependency is temporarily unavailable"},
     )
 
 
@@ -913,8 +936,10 @@ async def paper_customer_portfolio_equity_history(
             customer_id=int(profile.id),
             days=days,
         )
-    except (CustomerPaperLedgerBlocked, ValueError) as exc:
+    except CustomerPaperLedgerUnavailable as exc:
         raise HTTPException(503, "Verified paper equity history is unavailable") from exc
+    except ValueError as exc:
+        raise HTTPException(422, "Verified paper equity history request is invalid") from exc
     return {
         "scope": "customer_only",
         "days": days,
@@ -939,7 +964,7 @@ async def paper_customer_get_workspace_preferences(
         result = await get_customer_paper_workspace_preferences(
             customer_id=int(profile.id)
         )
-    except CustomerPaperLedgerBlocked as exc:
+    except CustomerPaperLedgerUnavailable as exc:
         raise HTTPException(503, "Customer workspace preferences are unavailable") from exc
     return {
         "scope": "customer_only",
@@ -962,7 +987,7 @@ async def paper_customer_update_workspace_preferences(
         )
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
-    except CustomerPaperLedgerBlocked as exc:
+    except CustomerPaperLedgerUnavailable as exc:
         raise HTTPException(503, "Customer workspace preferences are unavailable") from exc
     return {
         "scope": "customer_only",
