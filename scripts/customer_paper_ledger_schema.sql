@@ -262,6 +262,20 @@ CREATE TABLE IF NOT EXISTS customer_paper.workspace_preferences (
 -- Auth identities used by the paper-only staging service are deliberately
 -- isolated from public.customer_profiles. Start above every customer_id already
 -- present in this paper ledger, so old test tenants can never collide.
+DO $atlas_paper_identity_range$
+DECLARE
+    existing_max bigint;
+BEGIN
+    SELECT COALESCE(MAX(customer_id), 0)
+      INTO existing_max
+      FROM customer_paper.accounts;
+    IF existing_max >= 8100000000000000000 THEN
+        RAISE EXCEPTION
+            'paper identity ID range is not above existing customer IDs; refusing to create identity mapping table';
+    END IF;
+END
+$atlas_paper_identity_range$;
+
 CREATE TABLE IF NOT EXISTS customer_paper.identities (
     customer_id bigint GENERATED ALWAYS AS IDENTITY
         (START WITH 8100000000000000000 INCREMENT BY 1) PRIMARY KEY,
