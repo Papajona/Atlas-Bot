@@ -253,7 +253,7 @@ SELECT
              THEN has_table_privilege('atlas_customer_paper',c.oid,'MAINTAIN')
              ELSE false
            END))
-  ))::text || '|' ||
+  )::text || '|' ||
   (NOT EXISTS (
     SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
     WHERE n.nspname='customer_paper' AND c.relkind IN ('r','p')
@@ -554,7 +554,7 @@ def main() -> int:
                 if already_login:
                     if can_manage_roles.strip().lower() not in {"true", "t"}:
                         raise RuntimeError("Refusing ACL repair: current database role lacks CREATEROLE/SUPERUSER authority")
-                    # Repair an activated role in place. Preserve its current password and
+                    # Repair an activated role in place; preserve its current password and
                     # Secret Manager URL; reset public access and restore paper-schema allowlists.
                     _run_role_acl_repair(env, Path(temporary))
                     repaired_identity = _psql(env, "-c", IDENTITY_SQL).split("|")
