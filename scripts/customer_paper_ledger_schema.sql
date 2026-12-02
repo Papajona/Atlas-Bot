@@ -259,6 +259,16 @@ CREATE TABLE IF NOT EXISTS customer_paper.workspace_preferences (
     updated_at timestamptz NOT NULL DEFAULT now()
 );
 
+-- Auth identities used by the paper-only staging service are deliberately
+-- isolated from public.customer_profiles. Start above every customer_id already
+-- present in this paper ledger, so old test tenants can never collide.
+CREATE TABLE IF NOT EXISTS customer_paper.identities (
+    customer_id bigint GENERATED ALWAYS AS IDENTITY
+        (START WITH 8100000000000000000 INCREMENT BY 1) PRIMARY KEY,
+    auth_user_id uuid NOT NULL UNIQUE,
+    created_at timestamptz NOT NULL DEFAULT now()
+);
+
 -- Index the child-side columns of composite foreign keys. PostgreSQL does not
 -- create these automatically, and these access paths support order/journal/fill
 -- lookups and referenced-row maintenance without changing ledger semantics.
@@ -498,7 +508,7 @@ DO $paper_immutable_triggers$
 DECLARE table_name text;
 BEGIN
     FOREACH table_name IN ARRAY ARRAY[
-        'accounts','journals','journal_lines','orders','order_events','fills','position_events','equity_snapshots','market_bar_budgets','market_bar_allocations'
+        'accounts','journals','journal_lines','orders','order_events','fills','position_events','equity_snapshots','identities','market_bar_budgets','market_bar_allocations'
     ] LOOP
         EXECUTE format('DROP TRIGGER IF EXISTS trg_customer_paper_%I_immutable ON customer_paper.%I', table_name, table_name);
         EXECUTE format('CREATE TRIGGER trg_customer_paper_%I_immutable BEFORE UPDATE OR DELETE ON customer_paper.%I FOR EACH ROW EXECUTE FUNCTION customer_paper.reject_mutation()', table_name, table_name);
@@ -524,6 +534,8 @@ ALTER TABLE customer_paper.equity_snapshots ENABLE ROW LEVEL SECURITY;
 ALTER TABLE customer_paper.equity_snapshots FORCE ROW LEVEL SECURITY;
 ALTER TABLE customer_paper.workspace_preferences ENABLE ROW LEVEL SECURITY;
 ALTER TABLE customer_paper.workspace_preferences FORCE ROW LEVEL SECURITY;
+ALTER TABLE customer_paper.identities ENABLE ROW LEVEL SECURITY;
+ALTER TABLE customer_paper.identities FORCE ROW LEVEL SECURITY;
 ALTER TABLE customer_paper.market_bar_budgets ENABLE ROW LEVEL SECURITY;
 ALTER TABLE customer_paper.market_bar_budgets FORCE ROW LEVEL SECURITY;
 ALTER TABLE customer_paper.market_bar_allocations ENABLE ROW LEVEL SECURITY;
@@ -533,7 +545,7 @@ REVOKE ALL PRIVILEGES ON ALL TABLES IN SCHEMA customer_paper FROM PUBLIC;
 REVOKE ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA customer_paper FROM PUBLIC;
 DO $paper_grants$
 DECLARE
-    role_name text := current_setting('app.paper_runtime_role', true);
+    role_name text := 'atlas_customer_paper';
     policy_table text;
 BEGIN
     IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname='anon') THEN
@@ -568,6 +580,15 @@ BEGIN
             policy_table, role_name
         );
     END LOOP;
+    -- Paper Auth identity mappings are scoped by the signed Auth UUID, not by a
+    -- caller-selected numeric customer id. The service sets app.auth_user_id from
+    -- verified JWT sub inside each transaction before reading or creating a mapping.
+    EXECUTE format('GRANT SELECT, INSERT ON customer_paper.identities TO %I', role_name);
+    EXECUTE 'DROP POLICY IF EXISTS customer_paper_identity_owner ON customer_paper.identities';
+    EXECUTE format(
+        'CREATE POLICY customer_paper_identity_owner ON customer_paper.identities FOR ALL TO %I USING (auth_user_id = (NULLIF((SELECT current_setting(''app.auth_user_id''::text, true) AS current_setting), ''''::text))::uuid) WITH CHECK (auth_user_id = (NULLIF((SELECT current_setting(''app.auth_user_id''::text, true) AS current_setting), ''''::text))::uuid)',
+        role_name
+    );
     -- Shared public-bar metadata is not tenant financial data. The backend may read/insert
     -- budget rows, but never update/delete them or own the table.
     EXECUTE format('GRANT SELECT, INSERT ON customer_paper.market_bar_budgets TO %I', role_name);
