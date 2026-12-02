@@ -36,6 +36,10 @@ def test_split_symbol():
     assert split_symbol("BTC/USDT:USDT") == ("BTC", "USDT")
     assert split_symbol("eth/usdt") == ("ETH", "USDT")
 
+def test_split_symbol_accepts_oanda_underscore_pairs():
+    assert split_symbol("EUR_USD") == ("EUR", "USD")
+    assert split_symbol("EUR_GBP") == ("EUR", "GBP")
+
 
 def test_incomplete_fee_record_forces_conservative_estimate():
     fee, quality, note = extract_order_fee_quote(
