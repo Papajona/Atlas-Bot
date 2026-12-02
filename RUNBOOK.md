@@ -35,14 +35,14 @@ This mode is opt-in and disabled by default. Configure `CUSTOMER_PAPER_SHARED_DA
    \\q
    ```
 
-   Save the newly chosen `atlas_paper_reader` password in the approved password manager; the later staging bootstrap asks for it silently. The reader role is `LOGIN NOINHERIT BYPASSRLS NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION`, has only SELECT on `public.app_state`; access to `public.customer_profiles` is deliberately not granted, and has a read-only default transaction setting. If the role already exists, do not rerun the creation script—inspect it first.
+   The script creates the role when absent and repairs an existing role only when its login attributes and memberships match the reviewed contract. It clears stale direct grants on the public schema, tables, sequences and functions, then restores only `USAGE` on `public` and `SELECT` on `public.app_state`; `public.customer_profiles` access is explicitly denied by verification. Run `\\password atlas_paper_reader` only when the role was absent before this script created it. For an existing role, do not rotate its password: the ACL repair preserves the current credential used by the staging secret. The role remains `LOGIN NOINHERIT BYPASSRLS NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION` with a read-only default transaction setting.
 3. Provision `atlas_customer_paper` only if it does not already exist, using the reviewed helper:
 
    ```bash
    python scripts/setup_customer_paper_role_interactive.py --project-ref wauaelzyugjuepmrewaw
    ```
 
-   The helper prompts natively for the existing administrative database password and saves its generated runtime URL to `~/.atlas-customer-paper/database-url` with restrictive permissions. If the role already exists, do not rerun role creation: inspect its attributes, membership and grants. Never display or paste the runtime URL. The helper validates the exact Supabase-managed incoming control-plane membership (member `postgres`, grantor `supabase_admin`, ADMIN OPTION true, `inherit_option=false`, `set_option=false`) and rejects all other memberships.
+   The helper prompts natively for the existing administrative database password and saves its generated runtime URL to `~/.atlas-customer-paper/database-url` with restrictive permissions. Use this creation-only helper only when the role is absent. For an already activated `atlas_customer_paper` role, use the guarded `provision_customer_paper_schema.py --setup-role` path to repair stale public-schema grants and verify `rolcanlogin` without rotating the password or replacing the protected URL/Secret Manager value. For a pre-existing NOLOGIN role, the same guarded path may activate it only when its role attributes/memberships pass; it writes a new mode-0600 URL only when no URL file already exists. Never display or paste the runtime URL. The guarded provisioner validates the exact Supabase-managed incoming control-plane membership (member `postgres`, grantor `supabase_admin`, ADMIN OPTION true, `inherit_option=false`, `set_option=false`) and rejects all other memberships.
 4. Apply the reviewed paper schema as the administrative database owner. The paper role must already exist and pass the role checks; do not create it manually or run schema DDL as either runtime identity:
 
    ```bash
