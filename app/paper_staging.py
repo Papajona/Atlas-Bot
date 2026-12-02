@@ -176,7 +176,7 @@ def _primary_reader_membership_gate_passes(member_count: Any) -> bool:
 
 
 async def _primary_reader_preflight() -> dict[str, Any]:
-    """Permit only read-only access to the two existing tables required for paper auth/kill switch."""
+    """Permit only read-only access to app_state for the paper kill switch."""
     try:
         async with engine.connect() as conn:
             row = (await conn.execute(text("""
@@ -207,12 +207,11 @@ async def _primary_reader_preflight() -> dict[str, Any]:
                            AND n.nspname <> 'public'
                            AND (has_schema_privilege(current_user, n.oid, 'USAGE')
                              OR has_schema_privilege(current_user, n.oid, 'CREATE'))) AS other_schema_privileges,
-                       has_table_privilege(current_user, 'public.customer_profiles', 'SELECT') AS can_read_profiles,
                        has_table_privilege(current_user, 'public.app_state', 'SELECT') AS can_read_app_state,
                        (SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
                          WHERE n.nspname='public' AND c.relkind IN ('r','p','v','m','f')
                            AND (
-                             (c.relname IN ('customer_profiles','app_state') AND (
+                             (c.relname = 'app_state' AND (
                                has_table_privilege(current_user,c.oid,'INSERT')
                                OR has_table_privilege(current_user,c.oid,'UPDATE')
                                OR has_table_privilege(current_user,c.oid,'DELETE')
@@ -220,7 +219,7 @@ async def _primary_reader_preflight() -> dict[str, Any]:
                                OR has_table_privilege(current_user,c.oid,'REFERENCES')
                                OR has_table_privilege(current_user,c.oid,'TRIGGER')
                              ))
-                             OR (c.relname NOT IN ('customer_profiles','app_state') AND (
+                             OR (c.relname <> 'app_state' AND (
                                has_table_privilege(current_user,c.oid,'SELECT')
                                OR has_table_privilege(current_user,c.oid,'INSERT')
                                OR has_table_privilege(current_user,c.oid,'UPDATE')
@@ -264,7 +263,6 @@ async def _primary_reader_preflight() -> dict[str, Any]:
         or not bool(row["public_usage"])
         or bool(row["public_create"])
         or int(row["other_schema_privileges"]) != 0
-        or not bool(row["can_read_profiles"])
         or not bool(row["can_read_app_state"])
         or int(row["unexpected_public_table_privileges"]) != 0
         or int(row["public_sequence_privileges"]) != 0
@@ -276,7 +274,7 @@ async def _primary_reader_preflight() -> dict[str, Any]:
     return {
         "status": "PASS",
         "primary_role": observed_role,
-        "primary_access": "SELECT_ONLY_CUSTOMER_PROFILES_AND_APP_STATE",
+        "primary_access": "SELECT_ONLY_APP_STATE",
         "primary_public_schema_writes": False,
     }
 
