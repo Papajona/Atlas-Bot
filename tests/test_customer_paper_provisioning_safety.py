@@ -711,7 +711,7 @@ def test_file_backed_bootstrap_accepts_distinct_passwords_without_disclosing_the
 
 def test_provision_verifier_allows_updates_only_on_workspace_preferences():
     provisioner = Path("scripts/provision_customer_paper_schema.py").read_text(encoding="utf-8")
-    assert "len(verification) != 13" in provisioner
+    assert "len(verification) != 14" in provisioner
     assert '"paper_tables_allow_only_select_insert_and_preferences_update"' in provisioner
     assert "server_version_num" in provisioner
     assert ">= 170000" in provisioner
