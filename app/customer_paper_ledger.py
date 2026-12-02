@@ -774,7 +774,15 @@ class CustomerPaperLedgerError(RuntimeError):
 
 
 class CustomerPaperLedgerBlocked(CustomerPaperLedgerError):
-    """Raised when the isolated paper database does not pass its live preflight."""
+    """Base type for a customer paper-ledger operation that cannot safely proceed."""
+
+
+class CustomerPaperLedgerUnavailable(CustomerPaperLedgerBlocked):
+    """A required paper-ledger database/preflight dependency is unavailable."""
+
+
+class CustomerPaperLedgerInvariantError(CustomerPaperLedgerBlocked):
+    """Persisted ledger state or an internal invariant is inconsistent, not offline."""
 
 
 class CustomerPaperIdempotencyConflict(CustomerPaperLedgerError):
@@ -869,12 +877,12 @@ def _validated_paper_journal(
 def _paper_engine():
     paper_url = settings.customer_paper_database_url
     if not paper_url:
-        raise CustomerPaperLedgerBlocked("CUSTOMER_PAPER_DATABASE_URL is missing")
+        raise CustomerPaperLedgerUnavailable("CUSTOMER_PAPER_DATABASE_URL is missing")
     if "+asyncpg" not in paper_url:
         try:
             paper_url = _postgres_url(paper_url).render_as_string(hide_password=False)
         except ValueError as exc:
-            raise CustomerPaperLedgerBlocked("customer paper database URL is invalid") from exc
+            raise CustomerPaperLedgerUnavailable("customer paper database URL is invalid") from exc
     return create_async_engine(
         paper_url,
         pool_pre_ping=True,
@@ -885,7 +893,7 @@ def _paper_engine():
 async def _assert_customer_paper_ready() -> dict[str, Any]:
     result = await preflight_isolated_customer_paper_ledger(require_enabled=True)
     if result.get("status") != "PASS":
-        raise CustomerPaperLedgerBlocked(
+        raise CustomerPaperLedgerUnavailable(
             f"customer paper ledger blocked: {result.get('reason', 'UNKNOWN')} "
             f"{result.get('detail', '')}".strip()
         )
@@ -967,7 +975,7 @@ async def get_or_create_customer_paper_identity(*, auth_user_id: str) -> dict[st
                 {"auth_user_id": normalized_user_id},
             )).scalar_one_or_none()
             if existing_id is None:
-                raise CustomerPaperLedgerBlocked(
+                raise CustomerPaperLedgerInvariantError(
                     "paper identity mapping could not be resolved inside its Auth-scoped RLS context"
                 )
             return {"customer_id": int(existing_id), "created": False}
@@ -1109,7 +1117,7 @@ async def post_customer_paper_journal(
                         "account_code": code,
                     })).first()
                 if account_row is None:
-                    raise CustomerPaperLedgerBlocked("paper account insert/read failed under tenant policy")
+                    raise CustomerPaperLedgerInvariantError("paper account insert/read failed under tenant policy")
                 account_ids[code] = int(account_row[0])
 
             for line in payload["lines"]:
