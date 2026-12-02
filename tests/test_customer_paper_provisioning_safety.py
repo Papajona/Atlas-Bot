@@ -105,6 +105,8 @@ def test_schema_apply_is_single_transaction_and_resets_old_acl_grants():
     assert "REVOKE ALL ON ALL TABLES IN SCHEMA customer_paper FROM %I" in sql
     assert "REVOKE ALL ON ALL SEQUENCES IN SCHEMA customer_paper FROM %I" in sql
     assert "REVOKE ALL ON ALL FUNCTIONS IN SCHEMA customer_paper FROM %I" in sql
+    assert "role_name text := current_setting('app.paper_runtime_role', true);" in sql
+    assert "role_name text := 'atlas_customer_paper';" not in sql
     assert "FORCE ROW LEVEL SECURITY" in sql
     assert "CREATE POLICY customer_paper_tenant" in sql
 
