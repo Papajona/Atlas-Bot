@@ -2,6 +2,9 @@
 from pathlib import Path
 
 import pytest
+from alembic.config import Config as AlembicConfig
+from alembic.runtime.environment import EnvironmentContext
+from alembic.script import ScriptDirectory
 
 from app.config import Settings
 
@@ -237,25 +240,32 @@ def test_request_body_timeout_settings_are_finite_positive_and_ordered():
             request_body_total_timeout_seconds=5.0,
         )
 
-def test_remote_development_database_is_allowed_only_during_alembic_migrations(monkeypatch):
+def test_remote_development_database_is_allowed_only_during_active_alembic_context(monkeypatch):
     database_url = "postgresql+asyncpg://atlas:secret@recovery.example.com:5432/recovery"
+
+    # A caller-supplied environment variable must not grant a runtime bypass.
+    monkeypatch.setenv("ATLAS_ALEMBIC_MIGRATION_MODE", "1")
+    with pytest.raises(ValueError, match="development environment may not point at a remote database"):
+        Settings(environment="development", database_url=database_url)
 
     monkeypatch.delenv("ATLAS_ALEMBIC_MIGRATION_MODE", raising=False)
     with pytest.raises(ValueError, match="development environment may not point at a remote database"):
         Settings(environment="development", database_url=database_url)
 
-    monkeypatch.setenv("ATLAS_ALEMBIC_MIGRATION_MODE", "1")
-    Settings(environment="development", database_url=database_url, admin_token="")
+    root = Path(__file__).resolve().parents[1]
+    alembic_config = AlembicConfig(str(root / "alembic.ini"))
+    script_directory = ScriptDirectory.from_config(alembic_config)
+    with EnvironmentContext(alembic_config, script_directory):
+        Settings(environment="development", database_url=database_url, admin_token="")
 
-    # The exception must never make a remote development app with the legacy
-    # shared admin token valid.
-    with pytest.raises(ValueError, match="legacy ADMIN_TOKEN is not allowed"):
-        Settings(environment="development", database_url=database_url, admin_token="legacy-token")
+        # The migration context never relaxes the legacy shared-admin-token ban.
+        with pytest.raises(ValueError, match="legacy ADMIN_TOKEN is not allowed"):
+            Settings(
+                environment="development",
+                database_url=database_url,
+                admin_token="legacy-token",
+            )
 
-    alembic_env = (
-        Path(__file__).resolve().parents[1] / "alembic" / "env.py"
-    ).read_text(encoding="utf-8")
-    marker = 'os.environ["ATLAS_ALEMBIC_MIGRATION_MODE"] = "1"'
-    app_import = "from app.db import Base"
-    assert marker in alembic_env
-    assert alembic_env.index(marker) < alembic_env.index(app_import)
+    alembic_env = (root / "alembic" / "env.py").read_text(encoding="utf-8")
+    assert "from app.db import Base" in alembic_env
+    assert "ATLAS_ALEMBIC_MIGRATION_MODE" not in alembic_env
