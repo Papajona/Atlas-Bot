@@ -302,7 +302,8 @@ def _schema_verification_checks(verification: list[str]) -> dict[str, bool]:
         real_tables_denied,
         paper_table_privileges_safe,
     ) = verification
-    truth = lambda value: value.strip().lower() in {"true", "t"}
+    def truth(value: str) -> bool:
+        return value.strip().lower() in {"true", "t"}
     return {
         "twelve_paper_tables_only": table_count == "12" and expected_table_count == "12",
         "forced_rls_on_ten_customer_tables": forced_rls_count == "10",
