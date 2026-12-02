@@ -758,9 +758,14 @@ class Settings(BaseSettings):
                 raise ValueError(
                     "legacy ADMIN_TOKEN is not allowed against a remote database"
                 )
-            raise ValueError(
-                "development environment may not point at a remote database"
-            )
+            # Alembic imports app.db to load metadata. Its env.py sets this
+            # process-local marker before importing app.db, allowing an explicitly
+            # supplied recovery DATABASE_URL without weakening application startup.
+            # Ordinary development app processes still reject every remote target.
+            if os.environ.get("ATLAS_ALEMBIC_MIGRATION_MODE") != "1":
+                raise ValueError(
+                    "development environment may not point at a remote database"
+                )
         if (
             self.environment == "development"
             and str(self.customer_paper_database_url or "").strip()
