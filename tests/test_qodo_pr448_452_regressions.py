@@ -567,7 +567,7 @@ def test_paper_customer_summary_is_read_only_and_reports_auth_identity_status():
         source.index("async def paper_customer_me"):
         source.index('@app.get("/api/customer/market-scanner")')
     ]
-    assert "profile, claims = await get_existing_customer(authorization, db)" in summary
+    assert "profile, claims = await get_existing_customer(\n            authorization, db\n        )" in summary
     assert "user = await _supabase_user(_bearer_token(authorization))" in summary
     assert 'user.get("id") != uid' in summary
     assert 'user.get("email_confirmed_at")' in summary
