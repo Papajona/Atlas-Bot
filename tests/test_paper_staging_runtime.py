@@ -1225,7 +1225,7 @@ def test_paper_identity_tenant_policy_requires_exact_auth_uuid_initplan():
     policy["roles"] = ["authenticated", "atlas_customer_paper"]
     assert "ROLE" in _identity_policy_validation_error(policy, "atlas_customer_paper")
 
-def test_primary_reader_preflight_accepts_nobypassrls_paper_reader(monkeypatch):
+def test_primary_reader_preflight_accepts_provisioned_bypassrls_paper_reader(monkeypatch):
     row = {
         "current_database": "postgres",
         "current_user": "atlas_paper_reader",
@@ -1236,7 +1236,7 @@ def test_primary_reader_preflight_accepts_nobypassrls_paper_reader(monkeypatch):
         "rolcreaterole": False,
         "rolcreatedb": False,
         "rolreplication": False,
-        "rolbypassrls": False,
+        "rolbypassrls": True,
         "rolinherit": False,
         "memberships": 0,
         "member_count": 0,
@@ -1277,7 +1277,7 @@ def test_primary_reader_preflight_accepts_nobypassrls_paper_reader(monkeypatch):
     assert result["primary_role"] == "atlas_paper_reader"
 
 
-def test_primary_reader_preflight_rejects_bypassrls_role(monkeypatch):
+def test_primary_reader_preflight_rejects_nobypassrls_paper_reader(monkeypatch):
     row = {
         "current_database": "postgres",
         "current_user": "atlas_paper_reader",
@@ -1288,7 +1288,7 @@ def test_primary_reader_preflight_rejects_bypassrls_role(monkeypatch):
         "rolcreaterole": False,
         "rolcreatedb": False,
         "rolreplication": False,
-        "rolbypassrls": True,
+        "rolbypassrls": False,
         "rolinherit": False,
         "memberships": 0,
         "member_count": 0,
