@@ -21,20 +21,19 @@ from typing import Any
 from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import Field
-from sqlalchemy import func, literal_column, select, text
+from sqlalchemy import text
 
 from .config import settings
 from .body_limit import BodySizeLimitMiddleware
 from .monitoring import TelemetryMiddleware
-from .db import (
-    AppState, CustomerProfile, SessionLocal, engine,
-    _UUID_AUTH_REFERENCE_PATTERN, _UUID_AUTH_REFERENCE_GLOB,
-)
+from .db import AppState, SessionLocal, engine
 from .customer_paper_api import _paper_feature_flags, build_customer_paper_router
 from .customer_paper_ledger import (
     CustomerPaperLedgerBlocked,
     get_customer_paper_balances,
     get_customer_paper_equity_history,
+    get_customer_paper_identity,
+    get_or_create_customer_paper_identity,
     get_customer_paper_workspace_preferences,
     preflight_isolated_customer_paper_ledger,
     record_customer_paper_equity_snapshot,
@@ -310,103 +309,38 @@ async def _paper_runtime_preflight() -> dict[str, Any]:
     }
 
 
-async def _has_unmapped_legacy_customer_profile(db, auth_user_id: str) -> bool:
-    """Check for one non-UUID legacy identity without materializing the profile table."""
-    bind_getter = getattr(db, "get_bind", None)
-    bind = bind_getter() if callable(bind_getter) else getattr(db, "bind", None)
-    dialect = getattr(getattr(bind, "dialect", None), "name", "")
-    if dialect == "postgresql":
-        # Match the partial-index predicate byte-for-byte and inline the constant;
-        # a bound regex parameter prevents PostgreSQL from proving the index predicate.
-        statement = select(CustomerProfile.id).where(
-            CustomerProfile.auth_user_id != auth_user_id,
-            CustomerProfile.auth_user_id.op("!~*")(
-                literal_column(f"'{_UUID_AUTH_REFERENCE_PATTERN}'")
-            ),
-        ).limit(1)
-        return (await db.execute(statement)).scalar_one_or_none() is not None
-    if dialect == "sqlite":
-        statement = select(CustomerProfile.id).where(
-            CustomerProfile.auth_user_id != auth_user_id,
-            func.lower(CustomerProfile.auth_user_id).op("NOT GLOB")(
-                literal_column(f"'{_UUID_AUTH_REFERENCE_GLOB}'")
-            ),
-        ).limit(1)
-        return (await db.execute(statement)).scalar_one_or_none() is not None
-    # Unknown dialects retain a conservative compatibility path.
-    legacy_refs = (await db.execute(
-        select(CustomerProfile.auth_user_id).where(CustomerProfile.auth_user_id != auth_user_id)
-    )).scalars().all()
-    for reference in legacy_refs:
-        try:
-            uuid.UUID(str(reference))
-        except (ValueError, TypeError, AttributeError):
-            return True
-    return False
-
-
 async def get_existing_customer(
     authorization: str | None,
-    db,
+    db=None,
     require_aal2: bool = True,
     allow_identity_review_summary: bool = False,
 ):
-    """Verify MFA and an already-provisioned customer using SELECTs only; never self-register."""
+    """Resolve an AAL2 user only inside the isolated paper-ledger identity namespace.
+
+    This staging service does not read or write public.customer_profiles. Legacy
+    public customer references are intentionally unrelated to paper-only tester IDs.
+    """
     claims = await customer_claims(authorization, require_aal2=require_aal2)
     if str(claims.get("aal") or "aal1") != "aal2":
         raise HTTPException(403, "AAL2 MFA verification is required for paper trading")
     uid = str(claims.get("sub") or "").strip()
-    if not uid:
-        raise HTTPException(401, "Customer authentication is invalid")
-    row = (
-        await db.execute(
-            select(
-                CustomerProfile.id,
-                CustomerProfile.auth_user_id,
-                CustomerProfile.status,
-                (
-                    ~(CustomerProfile.email.is_(None) | (CustomerProfile.email == ""))
-                ).label("has_stored_email"),
-            ).where(CustomerProfile.auth_user_id == uid)
-        )
-    ).one_or_none()
-    if row is None:
+    try:
+        auth_user_id = str(uuid.UUID(uid))
+    except (ValueError, TypeError, AttributeError) as exc:
+        raise HTTPException(401, "Customer authentication identity is invalid") from exc
+
+    customer_id = await get_customer_paper_identity(auth_user_id=auth_user_id)
+    if customer_id is None:
         raise HTTPException(
             403,
-            "Customer profile must already exist before paper-only staging access",
+            "Paper profile must be provisioned after email confirmation and authenticator verification",
         )
-    # Never select/decrypt email in this keyless service. SQL returns only a
-    # boolean presence expression; ciphertext is not materialized by the ORM.
-    # Pending identities remain pending until the key-bearing customer service
-    # makes a verified decision. Active profiles with no stored email fail closed
-    # when any unmapped legacy Auth identity remains.
-    status = str(row.status or "").upper()
-    has_stored_email = bool(getattr(row, "has_stored_email", False))
-    identity_review_required = status == "PENDING_IDENTITY_REVIEW"
-    if status == "ACTIVE" and not has_stored_email:
-        identity_review_required = await _has_unmapped_legacy_customer_profile(db, uid)
-    effective_status = row.status
-    if identity_review_required and not allow_identity_review_summary:
-        raise HTTPException(
-            409,
-            "Paper access is paused until legacy customer identities are manually reviewed. Contact support.",
-            headers={"X-Atlas-Paper-Gate": "blocked"},
-        )
-
-    # Keep PII/encrypted columns out of the query: this service has no encryption
-    # keyring and only needs the numeric tenant ID and active status.
     profile = SimpleNamespace(
-        id=row.id,
-        auth_user_id=row.auth_user_id,
-        status=effective_status,
-        identity_review_required=identity_review_required,
+        id=int(customer_id),
+        auth_user_id=auth_user_id,
+        status="ACTIVE",
+        identity_review_required=False,
     )
-    if str(getattr(profile, "status", "")).upper() != "ACTIVE" and not (
-        allow_identity_review_summary
-        and identity_review_required
-        and str(getattr(profile, "status", "")).upper() == "PENDING_IDENTITY_REVIEW"
-    ):
-        raise HTTPException(403, "Customer account is not active")
     return profile, claims
 
 
@@ -703,17 +637,33 @@ async def paper_customer_mfa_verify(
 
 @app.post("/api/auth/profile/provision")
 async def paper_customer_profile_provision(authorization: str | None = Header(default=None)):
-    """Provision only the caller's profile after email confirmation and TOTP AAL2."""
-    await customer_claims(authorization, require_aal2=True)
+    """Provision a paper-only tenant after authoritative email and TOTP AAL2 checks."""
+    claims = await customer_claims(authorization, require_aal2=True)
     token = _bearer_token(authorization)
+    auth_user_id = str(claims.get("sub") or "").strip()
     user = await _supabase_user(token)
-    if not user.get("email_confirmed_at"):
+    if not auth_user_id or user.get("id") != auth_user_id:
+        raise HTTPException(401, "Customer Auth identity could not be verified")
+    if not user.get("email_confirmed_at") or not str(user.get("email") or "").strip():
         raise HTTPException(403, "A confirmed email address is required")
-    return await _supabase_request(
-        "/functions/v1/customer-profile-provision",
-        payload={},
-        access_token=token,
-    )
+
+    mfa_state = await _customer_mfa_state(authorization)
+    if not mfa_state.get("enabled") or mfa_state.get("aal") != "aal2":
+        raise HTTPException(403, "A verified TOTP authenticator and AAL2 session are required")
+
+    # The mapping exists only in customer_paper.identities. It never links or
+    # modifies the 18 legacy public.customer_profiles records.
+    await _paper_state_guard()
+    try:
+        mapping = await get_or_create_customer_paper_identity(auth_user_id=auth_user_id)
+    except ValueError as exc:
+        raise HTTPException(401, "Customer Auth identity is invalid") from exc
+    return {
+        "status": "PROVISIONED" if mapping["created"] else "ALREADY_PROVISIONED",
+        "customer_id": mapping["customer_id"],
+        "account_status": "ACTIVE",
+        "paper_only": True,
+    }
 
 
 @app.get("/api/customer/me")
@@ -724,9 +674,8 @@ async def paper_customer_me(authorization: str | None = Header(default=None)):
         profile, claims = await get_existing_customer(
             authorization, db, allow_identity_review_summary=True
         )
-    # The paper-staging runtime has a read-only identity role and deliberately
-    # no application encryption keyring. Do not select EncryptedText columns
-    # from customer_profiles; resolve display PII from the verified Auth user.
+    # Resolve display PII from the authoritative Supabase Auth user. The paper
+    # tenant ID comes from customer_paper.identities, not public customer_profiles.
     user = await _supabase_user(_bearer_token(authorization))
     uid = str(claims.get("sub") or "").strip()
     if not uid or user.get("id") != uid:
@@ -739,7 +688,7 @@ async def paper_customer_me(authorization: str | None = Header(default=None)):
         "email": str(user.get("email") or ""),
         "display_name": str(metadata.get("full_name") or metadata.get("name") or "")[:160],
         "status": profile.status,
-        "identity_review_required": bool(profile.identity_review_required),
+        "identity_review_required": False,
     }
 
 
