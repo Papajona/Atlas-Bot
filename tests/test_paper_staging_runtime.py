@@ -1378,3 +1378,34 @@ def test_existing_customer_maps_paper_ledger_outage_to_service_unavailable(monke
 
     assert exc.value.status_code == 503
     assert "temporarily unavailable" in str(exc.value.detail)
+
+def test_paper_portfolio_database_outage_returns_service_unavailable(monkeypatch):
+    async def existing_customer(_authorization, _db, *, require_aal2=True):
+        assert require_aal2 is True
+        return SimpleNamespace(id=314), {"sub": "customer-314", "aal": "aal2"}
+
+    async def no_guard():
+        return None
+
+    async def unavailable_balances(*, customer_id):
+        assert customer_id == 314
+        raise SQLAlchemyError("simulated paper ledger database outage")
+
+    class FakeSession:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return False
+
+    monkeypatch.setattr(paper_staging, "SessionLocal", FakeSession)
+    monkeypatch.setattr(paper_staging, "get_existing_customer", existing_customer)
+    monkeypatch.setattr(paper_staging, "_paper_state_guard", no_guard)
+    monkeypatch.setattr(paper_staging, "get_customer_paper_balances", unavailable_balances)
+
+    response = TestClient(paper_staging.app).get(
+        "/api/customer/portfolio",
+        headers={"Authorization": "Bearer verified-customer-token"},
+    )
+    assert response.status_code == 503
+    assert response.json()["detail"] == "Customer paper database is temporarily unavailable"
