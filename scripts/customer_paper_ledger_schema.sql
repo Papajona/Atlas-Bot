@@ -266,12 +266,17 @@ DO $atlas_paper_identity_range$
 DECLARE
     existing_max bigint;
 BEGIN
-    SELECT COALESCE(MAX(customer_id), 0)
-      INTO existing_max
-      FROM customer_paper.accounts;
-    IF existing_max >= 8100000000000000000 THEN
-        RAISE EXCEPTION
-            'paper identity ID range is not above existing customer IDs; refusing to create identity mapping table';
+    -- This is a creation-time collision guard, not a steady-state constraint:
+    -- once the identity table exists, its allocated IDs may legitimately have
+    -- paper accounts above this boundary on a later idempotent provision run.
+    IF to_regclass('customer_paper.identities') IS NULL THEN
+        SELECT COALESCE(MAX(customer_id), 0)
+          INTO existing_max
+          FROM customer_paper.accounts;
+        IF existing_max >= 8100000000000000000 THEN
+            RAISE EXCEPTION
+                'paper identity ID range is not above existing customer IDs; refusing to create identity mapping table';
+        END IF;
     END IF;
 END
 $atlas_paper_identity_range$;
