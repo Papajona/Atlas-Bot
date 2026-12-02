@@ -211,7 +211,7 @@ SELECT jsonb_build_object(
     SELECT coalesce(jsonb_agg(required.table_name ORDER BY required.table_name), '[]'::jsonb)
     FROM unnest(ARRAY[
       'accounts', 'journals', 'journal_lines', 'orders', 'fills',
-      'order_events', 'position_events', 'equity_snapshots', 'workspace_preferences', 'market_bar_budgets', 'market_bar_allocations'
+      'order_events', 'position_events', 'equity_snapshots', 'workspace_preferences', 'identities', 'market_bar_budgets', 'market_bar_allocations'
     ]::text[]) AS required(table_name)
     WHERE to_regclass(format('customer_paper.%I', required.table_name)) IS NULL
   ),
@@ -219,7 +219,7 @@ SELECT jsonb_build_object(
     SELECT count(*)
     FROM unnest(ARRAY[
       'accounts', 'journals', 'journal_lines', 'orders', 'fills',
-      'order_events', 'position_events', 'equity_snapshots', 'workspace_preferences', 'market_bar_budgets', 'market_bar_allocations'
+      'order_events', 'position_events', 'equity_snapshots', 'workspace_preferences', 'identities', 'market_bar_budgets', 'market_bar_allocations'
     ]::text[]) AS required(table_name)
     LEFT JOIN pg_class c
       ON c.oid = to_regclass(format('customer_paper.%I', required.table_name))
@@ -263,6 +263,25 @@ SELECT jsonb_build_object(
     WHERE p.schemaname = 'customer_paper'
       AND p.policyname = 'customer_paper_tenant'
   ),
+  'customer_paper_identity_policies', (
+    SELECT coalesce(jsonb_agg(jsonb_build_object(
+      'table', p.tablename,
+      'cmd', p.cmd,
+      'permissive', p.permissive,
+      'roles', to_jsonb(p.roles),
+      'qual', p.qual,
+      'with_check', p.with_check
+    ) ORDER BY p.tablename), '[]'::jsonb)
+    FROM pg_policies p
+    WHERE p.schemaname = 'customer_paper'
+      AND p.policyname = 'customer_paper_identity_owner'
+  ),
+  'customer_paper_identity_policy_count', (
+    SELECT count(*) FROM pg_policies
+    WHERE schemaname = 'customer_paper'
+      AND policyname = 'customer_paper_identity_owner'
+      AND tablename = 'identities'
+  ),
   'customer_paper_backend_policy_count', (
     SELECT count(*) FROM pg_policies
     WHERE schemaname = 'customer_paper'
@@ -279,6 +298,10 @@ SELECT jsonb_build_object(
             'accounts', 'journals', 'journal_lines', 'orders', 'fills',
             'order_events', 'position_events', 'equity_snapshots', 'workspace_preferences'
           )
+          AND roles <> ARRAY['atlas_customer_paper']::name[])
+        OR
+        (policyname = 'customer_paper_identity_owner'
+          AND tablename = 'identities'
           AND roles <> ARRAY['atlas_customer_paper']::name[])
         OR
         (policyname = 'customer_paper_bar_budget_backend'
@@ -353,7 +376,7 @@ SELECT jsonb_build_object(
     SELECT count(*)
     FROM unnest(ARRAY[
       'accounts', 'journals', 'journal_lines', 'orders', 'fills',
-      'order_events', 'position_events', 'equity_snapshots', 'workspace_preferences', 'market_bar_budgets', 'market_bar_allocations'
+      'order_events', 'position_events', 'equity_snapshots', 'workspace_preferences', 'identities', 'market_bar_budgets', 'market_bar_allocations'
     ]::text[]) AS required(table_name)
     LEFT JOIN pg_class c
       ON c.oid = to_regclass(format('customer_paper.%I', required.table_name))
@@ -588,6 +611,10 @@ CUSTOMER_PAPER_TENANT_TABLES = (
     "equity_snapshots", "workspace_preferences",
 )
 CUSTOMER_PAPER_TENANT_ROLE = "atlas_customer_paper"
+CUSTOMER_PAPER_IDENTITY_ROLE = "atlas_customer_paper"
+_IDENTITY_PREDICATE_REFERENCE = (
+    "auth_user_id = (SELECT NULLIF(current_setting('app.auth_user_id', true), '')::uuid)"
+)
 _TENANT_PREDICATE_REFERENCE = (
     "customer_id = (SELECT NULLIF(current_setting('app.customer_id', true), '')::bigint)"
 )
@@ -629,6 +656,41 @@ def _canonical_policy_expression(expr: object) -> str:
 
 
 _TENANT_PREDICATE_CANONICAL = _canonical_policy_expression(_TENANT_PREDICATE_REFERENCE)
+_IDENTITY_PREDICATE_CANONICAL = _canonical_policy_expression(_IDENTITY_PREDICATE_REFERENCE)
+
+
+def customer_paper_identity_policy_failures(policies: object) -> list[str]:
+    """Require exactly one Auth-UUID owner policy on customer_paper.identities."""
+    if not isinstance(policies, list):
+        return ["customer_paper_identity_policies was not reported as a JSON array"]
+
+    failures: list[str] = []
+    seen_tables: list[str] = []
+    for policy in policies:
+        if not isinstance(policy, dict):
+            failures.append("customer_paper identity policy observation is malformed")
+            continue
+        table_value = policy.get("table")
+        table = table_value if isinstance(table_value, str) else ""
+        seen_tables.append(table)
+        problems: list[str] = []
+        if policy.get("cmd") != "ALL":
+            problems.append("command is not ALL")
+        if policy.get("permissive") != "PERMISSIVE":
+            problems.append("policy is not PERMISSIVE")
+        if policy.get("roles") != [CUSTOMER_PAPER_IDENTITY_ROLE]:
+            problems.append(f"roles are not exactly {CUSTOMER_PAPER_IDENTITY_ROLE}")
+        if _canonical_policy_expression(policy.get("qual")) != _IDENTITY_PREDICATE_CANONICAL:
+            problems.append("USING expression is not the Auth UUID owner predicate")
+        if _canonical_policy_expression(policy.get("with_check")) != _IDENTITY_PREDICATE_CANONICAL:
+            problems.append("WITH CHECK expression is not the Auth UUID owner predicate")
+        failures.extend(
+            f"customer_paper identity policy on {table or '<unknown>'}: {problem}"
+            for problem in problems
+        )
+    if seen_tables != ["identities"]:
+        failures.append("customer_paper identity policies do not cover exactly identities")
+    return failures
 
 
 def customer_paper_tenant_policy_failures(policies: object) -> list[str]:
@@ -714,6 +776,9 @@ def customer_paper_schema_failures(observed: object) -> list[str]:
     failures.extend(
         customer_paper_backend_policy_failures(observed.get("customer_paper_backend_policies"))
     )
+    failures.extend(
+        customer_paper_identity_policy_failures(observed.get("customer_paper_identity_policies"))
+    )
     if observed.get("customer_paper_schema_present") is not True:
         failures.append("customer_paper schema is missing")
 
@@ -729,13 +794,14 @@ def customer_paper_schema_failures(observed: object) -> list[str]:
 
     integer_checks = (
         ("customer_paper_tables_without_forced_rls", 0),
-        ("customer_paper_policy_count", 11),
+        ("customer_paper_policy_count", 12),
         ("customer_paper_tenant_policy_count", 9),
         ("customer_paper_backend_policy_count", 2),
         ("customer_paper_wrong_policy_role_count", 0),
         ("customer_paper_runtime_invalid_table_privileges", 0),
-        ("customer_paper_runtime_sequences", 5),
-        ("customer_paper_runtime_sequences_with_usage", 5),
+        ("customer_paper_runtime_sequences", 6),
+        ("customer_paper_runtime_sequences_with_usage", 6),
+        ("customer_paper_identity_policy_count", 1),
         ("customer_paper_runtime_sequences_with_forbidden_privileges", 0),
         ("customer_paper_runtime_public_financial_privileges", 0),
     )
