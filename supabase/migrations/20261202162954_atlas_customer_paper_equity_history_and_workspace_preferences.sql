@@ -653,6 +653,7 @@ DECLARE
     role_name text := 'atlas_customer_paper';
     policy_table text;
     restricted_role text;
+    relation_row record;
 BEGIN
     -- Supabase API/service identities and the separate primary reader must never
     -- retain access to the isolated customer-paper schema, including old objects.
@@ -664,6 +665,25 @@ BEGIN
             EXECUTE format('REVOKE ALL ON ALL TABLES IN SCHEMA customer_paper FROM %I', restricted_role);
             EXECUTE format('REVOKE ALL ON ALL SEQUENCES IN SCHEMA customer_paper FROM %I', restricted_role);
             EXECUTE format('REVOKE ALL ON ALL FUNCTIONS IN SCHEMA customer_paper FROM %I', restricted_role);
+            FOR relation_row IN
+                SELECT format('%I.%I', n.nspname, c.relname) AS qualified_name,
+                       string_agg(format('%I', a.attname), ', ' ORDER BY a.attnum) AS column_names
+                  FROM pg_class c
+                  JOIN pg_namespace n ON n.oid = c.relnamespace
+                  JOIN pg_attribute a ON a.attrelid = c.oid
+                 WHERE n.nspname = 'customer_paper'
+                   AND c.relkind IN ('r', 'p', 'v', 'f')
+                   AND a.attnum > 0
+                   AND NOT a.attisdropped
+                 GROUP BY n.nspname, c.relname
+            LOOP
+                EXECUTE format(
+                    'REVOKE ALL PRIVILEGES (%s) ON TABLE %s FROM %I',
+                    relation_row.column_names,
+                    relation_row.qualified_name,
+                    restricted_role
+                );
+            END LOOP;
         END IF;
     END LOOP;
     -- Remove any stale grants from previous/manual provisioning before re-applying the least-privilege contract.
@@ -749,6 +769,7 @@ REVOKE ALL PRIVILEGES ON TABLE customer_paper.workspace_preferences FROM PUBLIC;
 DO $atlas_paper_optional_acl$
 DECLARE
     role_name text;
+    relation_row record;
 BEGIN
     FOREACH role_name IN ARRAY ARRAY[
         'anon', 'authenticated', 'service_role', 'atlas_paper_reader'
@@ -760,6 +781,25 @@ BEGIN
             EXECUTE format('REVOKE ALL PRIVILEGES ON ALL TABLES IN SCHEMA customer_paper FROM %I', role_name);
             EXECUTE format('REVOKE ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA customer_paper FROM %I', role_name);
             EXECUTE format('REVOKE ALL PRIVILEGES ON ALL FUNCTIONS IN SCHEMA customer_paper FROM %I', role_name);
+            FOR relation_row IN
+                SELECT format('%I.%I', n.nspname, c.relname) AS qualified_name,
+                       string_agg(format('%I', a.attname), ', ' ORDER BY a.attnum) AS column_names
+                  FROM pg_class c
+                  JOIN pg_namespace n ON n.oid = c.relnamespace
+                  JOIN pg_attribute a ON a.attrelid = c.oid
+                 WHERE n.nspname = 'customer_paper'
+                   AND c.relkind IN ('r', 'p', 'v', 'f')
+                   AND a.attnum > 0
+                   AND NOT a.attisdropped
+                 GROUP BY n.nspname, c.relname
+            LOOP
+                EXECUTE format(
+                    'REVOKE ALL PRIVILEGES (%s) ON TABLE %s FROM %I',
+                    relation_row.column_names,
+                    relation_row.qualified_name,
+                    role_name
+                );
+            END LOOP;
             EXECUTE format(
                 'REVOKE ALL PRIVILEGES ON TABLE customer_paper.equity_snapshots FROM %I',
                 role_name
