@@ -73,7 +73,7 @@ def upgrade():
             LOOP
                 EXECUTE format('GRANT SELECT, INSERT ON TABLE public.research_trial_archive TO %I', role_name);
             END LOOP;
-            -- The staging primary identity is restricted to customer_profiles/app_state.
+            -- The staging primary identity can read app_state only; it has no customer_profiles access.
             -- Revoke any pre-existing grant; do not expose research data to this role.
             IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'atlas_paper_reader') THEN
                 EXECUTE 'REVOKE ALL PRIVILEGES ON TABLE public.research_trial_archive FROM atlas_paper_reader';
