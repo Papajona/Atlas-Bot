@@ -13,9 +13,11 @@ import pytest
 
 from scripts.provision_customer_paper_schema import (
     IDENTITY_SQL,
+    ROLE_LOGIN_SQL,
     VERIFY_SQL,
     _connection_env,
     _pgpass_escape,
+    _role_login_verified,
     _role_setup_sql,
     _runtime_connection_uri,
 )
@@ -124,6 +126,37 @@ def test_role_setup_accepts_only_supabase_managed_control_plane_membership():
     assert "to_jsonb(m) ? 'inherit_option'" in IDENTITY_SQL
     assert "to_jsonb(m) ? 'set_option'" in IDENTITY_SQL
     assert sql.rstrip().endswith("COMMIT;")
+
+    for statement in (
+        "REVOKE ALL PRIVILEGES ON SCHEMA public FROM atlas_customer_paper;",
+        "REVOKE ALL PRIVILEGES ON ALL TABLES IN SCHEMA public FROM atlas_customer_paper;",
+        "REVOKE ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA public FROM atlas_customer_paper;",
+        "REVOKE ALL PRIVILEGES ON ALL FUNCTIONS IN SCHEMA public FROM atlas_customer_paper;",
+    ):
+        assert statement in sql
+
+    assert _role_login_verified("t") is True
+    assert _role_login_verified("true") is True
+    assert _role_login_verified("f") is False
+    assert _role_login_verified("") is False
+    assert ROLE_LOGIN_SQL in Path("scripts/provision_customer_paper_schema.py").read_text(
+        encoding="utf-8"
+    )
+    provisioner = Path("scripts/provision_customer_paper_schema.py").read_text(encoding="utf-8")
+    assert 'login_verified = _role_login_verified(_psql(env, "-c", ROLE_LOGIN_SQL))' in provisioner
+    assert "or not login_verified" in provisioner
+
+
+def test_paper_schema_migration_revokes_service_and_reader_access():
+    migration = Path(
+        "supabase/migrations/20261202162954_atlas_customer_paper_equity_history_and_workspace_preferences.sql"
+    ).read_text(encoding="utf-8")
+    assert "'anon', 'authenticated', 'service_role', 'atlas_paper_reader'" in migration
+    assert "REVOKE ALL ON SCHEMA customer_paper FROM %I" in migration
+    assert "REVOKE ALL ON ALL TABLES IN SCHEMA customer_paper FROM %I" in migration
+    assert "REVOKE ALL ON ALL SEQUENCES IN SCHEMA customer_paper FROM %I" in migration
+    assert "REVOKE ALL ON ALL FUNCTIONS IN SCHEMA customer_paper FROM %I" in migration
+    assert "GRANT SELECT, INSERT ON customer_paper.accounts TO atlas_customer_paper" in migration
 
 
 def test_runtime_customer_paper_uri_requires_tls_and_encodes_credentials():
