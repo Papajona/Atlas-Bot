@@ -385,6 +385,27 @@ app = FastAPI(
     openapi_url=None,
 )
 
+
+@app.exception_handler(CustomerPaperLedgerBlocked)
+async def _paper_ledger_blocked_handler(
+    _request: Request, _exc: CustomerPaperLedgerBlocked
+) -> JSONResponse:
+    return JSONResponse(
+        status_code=503,
+        content={"detail": "Customer paper ledger is temporarily unavailable"},
+    )
+
+
+@app.exception_handler(SQLAlchemyError)
+async def _paper_database_unavailable_handler(
+    _request: Request, _exc: SQLAlchemyError
+) -> JSONResponse:
+    return JSONResponse(
+        status_code=503,
+        content={"detail": "Customer paper database is temporarily unavailable"},
+    )
+
+
 _PAPER_STAGING_UI_DIR = Path(__file__).resolve().parent / "paper_staging_ui"
 
 
