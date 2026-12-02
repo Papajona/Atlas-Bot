@@ -627,7 +627,7 @@ REVOKE ALL PRIVILEGES ON ALL TABLES IN SCHEMA customer_paper FROM PUBLIC;
 REVOKE ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA customer_paper FROM PUBLIC;
 DO $paper_grants$
 DECLARE
-    role_name text := 'atlas_customer_paper';
+    role_name text := current_setting('app.paper_runtime_role', true);
     policy_table text;
 BEGIN
     IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname='anon') THEN
