@@ -29,6 +29,7 @@ from .customer_paper_ledger import (
     CustomerPaperLedgerBlocked,
     CustomerPaperLedgerUnavailable,
     CustomerPaperLedgerInvariantError,
+    is_transient_database_error,
     get_customer_paper_balances,
 )
 from .customer_paper_lifecycle import (
@@ -541,7 +542,9 @@ def _handle_paper_error(exc: Exception) -> HTTPException:
     if isinstance(exc, CustomerPaperLedgerUnavailable):
         return HTTPException(503, "Customer paper ledger is temporarily unavailable")
     if isinstance(exc, SQLAlchemyError):
-        return HTTPException(503, "Customer paper database is temporarily unavailable")
+        if is_transient_database_error(exc):
+            return HTTPException(503, "Customer paper database is temporarily unavailable")
+        return HTTPException(500, "Customer paper database operation failed")
     if isinstance(exc, CustomerPaperLedgerInvariantError):
         return HTTPException(500, "Customer paper ledger consistency check failed")
     if isinstance(exc, CustomerPaperLedgerBlocked):
