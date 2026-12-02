@@ -403,7 +403,16 @@ def test_oanda_cross_currency_practice_fee_uses_transaction_time_quote_conversio
 
 
 def test_oanda_cross_currency_practice_fee_fails_closed_without_valid_conversion():
-    for conversion_factors in (None, {}, {"lossQuoteHome": "0"}, {"lossQuoteHome": "NaN"}):
+    for conversion_factors in (
+        None,
+        {},
+        {"lossQuoteHome": "0"},
+        {"lossQuoteHome": "-1"},
+        {"lossQuoteHome": "NaN"},
+        {"lossQuoteHome": "Infinity"},
+        {"lossQuoteHome": "1e-9999999"},
+        {"lossQuoteHome": "1e9999999"},
+    ):
         broker = OandaBroker.__new__(OandaBroker)
         broker.config = OandaConfig("practice-account", "practice-token", True)
 
