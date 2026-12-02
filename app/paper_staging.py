@@ -257,7 +257,7 @@ async def _primary_reader_preflight() -> dict[str, Any]:
         or bool(row["rolcreaterole"])
         or bool(row["rolcreatedb"])
         or bool(row["rolreplication"])
-        or bool(row["rolbypassrls"])
+        or not bool(row["rolbypassrls"])
         or bool(row["rolinherit"])
         or int(row["memberships"]) != 0
         or not _primary_reader_membership_gate_passes(row["member_count"])
