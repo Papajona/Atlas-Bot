@@ -233,7 +233,11 @@ SELECT
    WHERE n.nspname='customer_paper' AND c.relkind='S') || '|' ||
   (SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
    WHERE n.nspname='customer_paper' AND c.relkind='S'
-     AND has_sequence_privilege('atlas_customer_paper',c.oid,'USAGE')) || '|' ||
+     AND CASE
+           WHEN c.relkind='S'
+           THEN has_sequence_privilege('atlas_customer_paper',c.oid,'USAGE')
+           ELSE false
+         END) || '|' ||
   (NOT EXISTS (
     SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
     WHERE n.nspname='public'
