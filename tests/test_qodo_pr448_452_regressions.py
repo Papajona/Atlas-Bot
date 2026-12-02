@@ -545,42 +545,41 @@ def test_conflicted_identity_quarantine_commits_without_committing_caller_writes
 
     asyncio.run(run())
 
-def test_paper_customer_access_fails_closed_while_legacy_auth_references_remain():
+def test_paper_customer_access_uses_confirmed_aal2_auth_uuid_mapping_only():
     source = (ROOT / "app/paper_staging.py").read_text(encoding="utf-8")
-    gate = source[
-        source.index("async def _has_unmapped_legacy_customer_profile"):
+    access = source[
+        source.index("async def get_existing_customer"):
         source.index("async def _paper_state_guard")
     ]
-    assert 'op("!~*")' in gate
-    assert 'op("NOT GLOB")' in gate
-    assert ".limit(1)" in gate
-    assert '"has_stored_email"' in gate
-    assert 'status = str(row.status or "").upper()' in gate
-    assert 'identity_review_required = status == "PENDING_IDENTITY_REVIEW"' in gate
-    assert 'status == "ACTIVE" and not has_stored_email' in gate
-    assert "await _has_unmapped_legacy_customer_profile(db, uid)" in gate
-    assert "Paper access is paused until legacy customer identities are manually reviewed" in gate
+    assert "customer_claims(authorization, require_aal2=require_aal2)" in access
+    assert 'claims.get("aal") or "aal1"' in access
+    assert "auth_user_id = str(uuid.UUID(uid))" in access
+    assert "get_customer_paper_identity(auth_user_id=auth_user_id)" in access
+    assert "if customer_id is None:" in access
+    assert "Paper profile must be provisioned after email confirmation and authenticator verification" in access
+    assert "This staging service does not read or write public.customer_profiles." in access
+    assert "_has_unmapped_legacy_customer_profile" not in access
 
 
-
-def test_paper_customer_summary_is_read_only_and_marks_identity_review():
+def test_paper_customer_summary_is_read_only_and_reports_auth_identity_status():
     source = (ROOT / "app/paper_staging.py").read_text(encoding="utf-8")
     summary = source[
         source.index("async def paper_customer_me"):
-        source.index('@app.get("/api/customer/portfolio")')
+        source.index('@app.get("/api/customer/market-scanner")')
     ]
-    assert "allow_identity_review_summary=True" in summary
+    assert "profile, claims = await get_existing_customer(authorization, db)" in summary
+    assert "user = await _supabase_user(_bearer_token(authorization))" in summary
+    assert 'user.get("id") != uid' in summary
+    assert 'user.get("email_confirmed_at")' in summary
     assert '"identity_review_required": bool(profile.identity_review_required)' in summary
 
     access = source[
         source.index("async def get_existing_customer"):
         source.index("async def _paper_state_guard")
     ]
-    assert "if identity_review_required and not allow_identity_review_summary:" in access
-    assert "identity_review_required=identity_review_required" in access
-    assert "effective_status = row.status" in access
-    assert "identity_review_required=identity_review_required" in access
-    assert "status=effective_status" in access
+    assert 'identity_review_required=False' in access
+    assert "public.customer_profiles" in access
+    assert "row.status" not in access
 
 
 def test_customer_identity_backfill_avoids_name_only_auth_and_persists_review_quarantine():
