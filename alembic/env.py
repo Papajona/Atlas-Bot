@@ -4,6 +4,12 @@ import os
 from sqlalchemy import pool
 from sqlalchemy.ext.asyncio import async_engine_from_config
 from alembic import context
+
+# Remote recovery targets are valid only inside Alembic's migration process.
+# Set this before importing app.db because app.db initializes application
+# Settings and development runtime configuration rejects remote databases.
+os.environ["ATLAS_ALEMBIC_MIGRATION_MODE"] = "1"
+
 from app.db import Base
 
 config = context.config
