@@ -883,3 +883,18 @@ def test_role_grant_preflight_accepts_delegated_connect_grant_option_only():
             await engine.dispose()
 
     asyncio.run(run())
+
+def test_auth_identity_migration_is_idempotent_after_operator_schema_provisioning():
+    migration = Path(
+        "supabase/migrations/20261202164456_atlas_customer_paper_auth_identities.sql"
+    ).read_text(encoding="utf-8")
+    schema = Path("scripts/customer_paper_ledger_schema.sql").read_text(encoding="utf-8")
+
+    # The operator provisioner and Supabase migration must be safe in either
+    # order. A pre-existing identity table can legitimately contain high-range
+    # IDs, so the collision check applies only when the table is first created.
+    assert "IF to_regclass('customer_paper.identities') IS NULL THEN" in migration
+    assert "CREATE TABLE IF NOT EXISTS customer_paper.identities" in migration
+    assert "CREATE TABLE IF NOT EXISTS customer_paper.identities" in schema
+    assert "START WITH 8100000000000000000 INCREMENT BY 1" in migration
+    assert "START WITH 8100000000000000000 INCREMENT BY 1" in schema
