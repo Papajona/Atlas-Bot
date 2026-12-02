@@ -279,6 +279,49 @@ def _psql(env: dict[str, str], *args: str) -> str:
     return result.stdout.strip()
 
 
+
+def _schema_verification_checks(verification: list[str]) -> dict[str, bool]:
+    """Turn the 14 read-only SQL observations into fail-closed provisioning gates."""
+    if len(verification) != 14:
+        raise RuntimeError(
+            "Schema DDL ran, but post-DDL verification output was incomplete; keep feature disabled"
+        )
+    (
+        table_count,
+        expected_table_count,
+        forced_rls_count,
+        policy_count,
+        tenant_policy_count,
+        identity_policy_count,
+        backend_policy_count,
+        schema_usage,
+        schema_create_denied,
+        public_create_denied,
+        sequence_count,
+        sequence_usage_count,
+        real_tables_denied,
+        paper_table_privileges_safe,
+    ) = verification
+    truth = lambda value: value.strip().lower() in {"true", "t"}
+    return {
+        "twelve_paper_tables_only": table_count == "12" and expected_table_count == "12",
+        "forced_rls_on_ten_customer_tables": forced_rls_count == "10",
+        "twelve_expected_policies": policy_count == "12",
+        "tenant_policy_on_nine_customer_tables": tenant_policy_count == "9",
+        "auth_uuid_identity_policy": identity_policy_count == "1",
+        "backend_policy_on_two_capacity_tables": backend_policy_count == "2",
+        "paper_schema_usage": truth(schema_usage),
+        "paper_schema_create_denied": truth(schema_create_denied),
+        "public_schema_create_denied": truth(public_create_denied),
+        "six_identity_sequences_only": sequence_count == "6",
+        "all_identity_sequences_have_usage": sequence_usage_count == "6",
+        "real_money_table_privileges_denied": truth(real_tables_denied),
+        "paper_tables_allow_only_select_insert_and_preferences_update": truth(
+            paper_table_privileges_safe
+        ),
+    }
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group(required=True)
@@ -410,27 +453,7 @@ def main() -> int:
             "-f", str(SCHEMA_FILE),
         )
         verification = _psql(env, "-c", VERIFY_SQL).split("|")
-        if len(verification) != 14:
-            raise RuntimeError("Schema DDL ran, but post-DDL verification output was incomplete; keep feature disabled")
-        (table_count, expected_table_count, forced_rls_count, policy_count, tenant_policy_count,
-         identity_policy_count, backend_policy_count, schema_usage, schema_create_denied,
-         public_create_denied, sequence_count, sequence_usage_count, real_tables_denied,
-         paper_table_privileges_safe) = verification
-        checks = {
-            "twelve_paper_tables_only": table_count == "12" and expected_table_count == "12",
-            "forced_rls_on_ten_customer_tables": forced_rls_count == "10",
-            "twelve_expected_policies": policy_count == "12",
-            "tenant_policy_on_nine_customer_tables": tenant_policy_count == "9",
-            "auth_uuid_identity_policy": identity_policy_count == "1",
-            "backend_policy_on_two_capacity_tables": backend_policy_count == "2",
-            "paper_schema_usage": schema_usage.strip().lower() in {"true", "t"},
-            "paper_schema_create_denied": schema_create_denied.strip().lower() in {"true", "t"},
-            "public_schema_create_denied": public_create_denied.strip().lower() in {"true", "t"},
-            "six_identity_sequences_only": sequence_count == "6",
-            "all_identity_sequences_have_usage": sequence_usage_count == "6",
-            "real_money_table_privileges_denied": real_tables_denied.strip().lower() in {"true", "t"},
-            "paper_tables_allow_only_select_insert_and_preferences_update": paper_table_privileges_safe.strip().lower() in {"true", "t"},
-        }
+        checks = _schema_verification_checks(verification)
         for name, passed in checks.items():
             print(f"{'PASS' if passed else 'FAIL'} {name}")
         print("Next: store the separate runtime credential in the approved secret store, run the read-only application preflight, and leave CUSTOMER_PAPER_LEDGER_ENABLED=false until it reports PASS.")
