@@ -152,6 +152,10 @@ def test_role_setup_accepts_only_supabase_managed_control_plane_membership():
     assert "REVOKE ALL PRIVILEGES ON ALL TABLES IN SCHEMA public FROM atlas_customer_paper;" in repair_sql
     assert "REVOKE ALL PRIVILEGES ON ALL TABLES IN SCHEMA customer_paper FROM atlas_customer_paper;" in repair_sql
     assert "REVOKE ALL PRIVILEGES (%s) ON TABLE %s FROM atlas_customer_paper" in repair_sql
+    assert "to_regnamespace('customer_paper') IS NULL" in repair_sql
+    assert "ALTER DEFAULT PRIVILEGES IN SCHEMA customer_paper REVOKE ALL ON TABLES FROM atlas_customer_paper" in repair_sql
+    assert "ALTER DEFAULT PRIVILEGES IN SCHEMA customer_paper REVOKE ALL ON SEQUENCES FROM atlas_customer_paper" in repair_sql
+    assert "ALTER DEFAULT PRIVILEGES IN SCHEMA customer_paper REVOKE ALL ON FUNCTIONS FROM atlas_customer_paper" in repair_sql
     assert "GRANT USAGE ON SCHEMA customer_paper TO atlas_customer_paper;" in repair_sql
     assert "GRANT SELECT, INSERT ON customer_paper.identities TO atlas_customer_paper;" in repair_sql
     assert "GRANT USAGE ON ALL SEQUENCES IN SCHEMA customer_paper TO atlas_customer_paper;" in repair_sql
