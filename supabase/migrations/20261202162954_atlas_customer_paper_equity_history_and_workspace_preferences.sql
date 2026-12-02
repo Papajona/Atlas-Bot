@@ -323,6 +323,53 @@ CREATE TABLE IF NOT EXISTS customer_paper.identities (
     created_at timestamptz NOT NULL DEFAULT now()
 );
 
+-- Keep the next Auth-backed paper tenant ID above every existing tenant, even
+-- when identities was created by an earlier operator run. This repairs a stale
+-- sequence before any newly confirmed user can receive a numeric paper ID.
+DO $atlas_paper_identity_sequence_sync$
+DECLARE
+    legacy_tenant_max bigint;
+    identity_max bigint;
+    sequence_high_water bigint;
+    next_customer_id bigint;
+BEGIN
+    SELECT GREATEST(
+        COALESCE((SELECT MAX(customer_id) FROM customer_paper.accounts), 0),
+        COALESCE((SELECT MAX(customer_id) FROM customer_paper.journals), 0),
+        COALESCE((SELECT MAX(customer_id) FROM customer_paper.journal_lines), 0),
+        COALESCE((SELECT MAX(customer_id) FROM customer_paper.orders), 0),
+        COALESCE((SELECT MAX(customer_id) FROM customer_paper.fills), 0),
+        COALESCE((SELECT MAX(customer_id) FROM customer_paper.order_events), 0),
+        COALESCE((SELECT MAX(customer_id) FROM customer_paper.position_events), 0),
+        COALESCE((SELECT MAX(customer_id) FROM customer_paper.equity_snapshots), 0),
+        COALESCE((SELECT MAX(customer_id) FROM customer_paper.workspace_preferences), 0)
+    )
+      INTO legacy_tenant_max;
+
+    SELECT COALESCE(MAX(customer_id), 0)
+      INTO identity_max
+      FROM customer_paper.identities;
+
+    SELECT CASE WHEN is_called THEN last_value ELSE last_value - 1 END
+      INTO sequence_high_water
+      FROM customer_paper.identities_customer_id_seq;
+
+    IF GREATEST(legacy_tenant_max, identity_max, sequence_high_water) >= 9223372036854775807 THEN
+        RAISE EXCEPTION 'customer paper tenant ID space is exhausted; refusing to allocate another identity';
+    END IF;
+
+    next_customer_id := GREATEST(
+        legacy_tenant_max, identity_max, sequence_high_water
+    ) + 1;
+    PERFORM setval(
+        'customer_paper.identities_customer_id_seq'::regclass,
+        next_customer_id,
+        false
+    );
+END
+$atlas_paper_identity_sequence_sync$;
+
+
 -- Index the child-side columns of composite foreign keys. PostgreSQL does not
 -- create these automatically, and these access paths support order/journal/fill
 -- lookups and referenced-row maintenance without changing ledger semantics.
