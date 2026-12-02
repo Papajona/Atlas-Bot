@@ -11,6 +11,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from app.schemas import MarketRequest
@@ -491,6 +492,34 @@ def test_paper_customer_auth_requires_a_provisioned_paper_identity_and_never_sel
     assert identity_calls == [{
         "auth_user_id": "8e9c7e76-f8b6-4caa-96c4-0e451f4e2fb7"
     }]
+
+
+
+@pytest.mark.parametrize("failure_kind", ["paper_ledger_blocked", "sqlalchemy_error"])
+def test_paper_customer_auth_maps_identity_storage_outage_to_503(monkeypatch, failure_kind):
+    auth_user_id = "8e9c7e76-f8b6-4caa-96c4-0e451f4e2fb7"
+
+    async def verified_claims(_authorization, require_aal2=True):
+        return {"sub": auth_user_id, "aal": "aal2"}
+
+    async def unavailable_identity(**_kwargs):
+        if failure_kind == "paper_ledger_blocked":
+            raise paper_staging.CustomerPaperLedgerBlocked(
+                "internal database detail must not be disclosed"
+            )
+        raise SQLAlchemyError("database connection details must not be disclosed")
+
+    monkeypatch.setattr(paper_staging, "customer_claims", verified_claims)
+    monkeypatch.setattr(paper_staging, "get_customer_paper_identity", unavailable_identity)
+
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(paper_staging.get_existing_customer("Bearer test"))
+
+    assert exc.value.status_code == 503
+    assert exc.value.detail == "Customer paper identity service is temporarily unavailable"
+    assert "internal database detail" not in exc.value.detail
+    assert "connection details" not in exc.value.detail
+
 
 
 def test_paper_customer_auth_resolves_only_the_isolated_paper_tenant(monkeypatch):
