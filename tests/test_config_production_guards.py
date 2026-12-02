@@ -252,6 +252,12 @@ def test_remote_development_database_is_allowed_only_during_active_alembic_conte
     with pytest.raises(ValueError, match="development environment may not point at a remote database"):
         Settings(environment="development", database_url=database_url)
 
+    config_source = (Path(__file__).resolve().parents[1] / "app" / "config.py").read_text(
+        encoding="utf-8"
+    )
+    assert "except (AttributeError, ImportError, NameError, RuntimeError)" in config_source
+    assert "ATLAS_ALEMBIC_MIGRATION_MODE" not in config_source
+
     root = Path(__file__).resolve().parents[1]
     alembic_config = AlembicConfig(str(root / "alembic.ini"))
     script_directory = ScriptDirectory.from_config(alembic_config)
