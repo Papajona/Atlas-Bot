@@ -68,8 +68,8 @@ def _role_login_verified(readback: str) -> bool:
     return str(readback or "").strip().lower() in {"t", "true"}
 
 
-def _role_public_acl_repair_sql() -> str:
-    """Remove stale public-schema grants without rotating the active role credential."""
+def _role_acl_repair_sql() -> str:
+    """Restore the paper runtime's exact ACL allowlist without rotating its credential."""
     return """BEGIN;
 REVOKE ALL PRIVILEGES ON SCHEMA public FROM atlas_customer_paper;
 REVOKE ALL PRIVILEGES ON ALL TABLES IN SCHEMA public FROM atlas_customer_paper;
@@ -99,6 +99,66 @@ BEGIN
     END LOOP;
 END
 $revoke_public_column_acl$;
+
+REVOKE ALL PRIVILEGES ON SCHEMA customer_paper FROM atlas_customer_paper;
+REVOKE ALL PRIVILEGES ON ALL TABLES IN SCHEMA customer_paper FROM atlas_customer_paper;
+REVOKE ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA customer_paper FROM atlas_customer_paper;
+REVOKE ALL PRIVILEGES ON ALL FUNCTIONS IN SCHEMA customer_paper FROM atlas_customer_paper;
+
+DO $revoke_paper_column_acl$
+DECLARE
+    relation_row record;
+BEGIN
+    FOR relation_row IN
+        SELECT format('%I.%I', n.nspname, c.relname) AS qualified_name,
+               string_agg(format('%I', a.attname), ', ' ORDER BY a.attnum) AS column_names
+          FROM pg_class c
+          JOIN pg_namespace n ON n.oid = c.relnamespace
+          JOIN pg_attribute a ON a.attrelid = c.oid
+         WHERE n.nspname = 'customer_paper'
+           AND c.relkind IN ('r', 'p', 'v', 'f')
+           AND a.attnum > 0
+           AND NOT a.attisdropped
+         GROUP BY n.nspname, c.relname
+    LOOP
+        EXECUTE format(
+            'REVOKE ALL PRIVILEGES (%s) ON TABLE %s FROM atlas_customer_paper',
+            relation_row.column_names,
+            relation_row.qualified_name
+        );
+    END LOOP;
+END
+$revoke_paper_column_acl$;
+
+GRANT USAGE ON SCHEMA customer_paper TO atlas_customer_paper;
+DO $restore_paper_allowlist$
+DECLARE
+    policy_table text;
+BEGIN
+    FOREACH policy_table IN ARRAY ARRAY[
+        'accounts','journals','journal_lines','orders','order_events','fills',
+        'position_events','equity_snapshots','workspace_preferences'
+    ] LOOP
+        IF policy_table = 'workspace_preferences' THEN
+            EXECUTE format(
+                'GRANT SELECT, INSERT, UPDATE ON customer_paper.%I TO atlas_customer_paper',
+                policy_table
+            );
+        ELSE
+            EXECUTE format(
+                'GRANT SELECT, INSERT ON customer_paper.%I TO atlas_customer_paper',
+                policy_table
+            );
+        END IF;
+    END LOOP;
+    GRANT SELECT, INSERT ON customer_paper.identities TO atlas_customer_paper;
+    GRANT SELECT, INSERT ON customer_paper.market_bar_budgets TO atlas_customer_paper;
+    GRANT SELECT, INSERT ON customer_paper.market_bar_allocations TO atlas_customer_paper;
+    GRANT EXECUTE ON FUNCTION customer_paper.verify_market_bar_capacity_guards()
+        TO atlas_customer_paper;
+    GRANT USAGE ON ALL SEQUENCES IN SCHEMA customer_paper TO atlas_customer_paper;
+END
+$restore_paper_allowlist$;
 COMMIT;
 """
 
@@ -462,7 +522,7 @@ def main() -> int:
                         mode="w", encoding="utf-8", prefix="atlas-paper-acl-", suffix=".sql",
                         dir=temporary, delete=False,
                     ) as repair_file:
-                        repair_file.write(_role_public_acl_repair_sql())
+                        repair_file.write(_role_acl_repair_sql())
                         repair_file.flush()
                         os.fchmod(repair_file.fileno(), 0o600)
                         repair_path = Path(repair_file.name)
