@@ -1179,6 +1179,10 @@ def test_operator_can_activate_only_a_safe_migration_created_no_login_role():
     activate_sql = provisioner._role_setup_sql("dummy", create_role=False)
     assert "ALTER ROLE atlas_customer_paper LOGIN" in activate_sql
     assert "CREATE ROLE atlas_customer_paper" not in activate_sql
+    activation_start = source.index("if role_exists and not already_login:")
+    acl_repair = source.index("_run_role_acl_repair(env, Path(temporary))", activation_start)
+    login_ddl = source.index("role_sql = _role_setup_sql(password, create_role=not role_exists)")
+    assert acl_repair < login_ddl
 
 def test_paper_identity_range_guard_includes_order_only_legacy_tenants():
     tenant_tables = (
