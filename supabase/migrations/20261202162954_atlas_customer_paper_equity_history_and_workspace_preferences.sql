@@ -691,7 +691,50 @@ BEGIN
     EXECUTE format('REVOKE ALL ON ALL TABLES IN SCHEMA customer_paper FROM %I', role_name);
     EXECUTE format('REVOKE ALL ON ALL SEQUENCES IN SCHEMA customer_paper FROM %I', role_name);
     EXECUTE format('REVOKE ALL ON ALL FUNCTIONS IN SCHEMA customer_paper FROM %I', role_name);
+    -- Clear any old public-schema table/column grants from the activated login too.
     EXECUTE format('REVOKE ALL ON SCHEMA public FROM %I', role_name);
+    EXECUTE format('REVOKE ALL ON ALL TABLES IN SCHEMA public FROM %I', role_name);
+    EXECUTE format('REVOKE ALL ON ALL SEQUENCES IN SCHEMA public FROM %I', role_name);
+    EXECUTE format('REVOKE ALL ON ALL FUNCTIONS IN SCHEMA public FROM %I', role_name);
+    FOR relation_row IN
+        SELECT format('%I.%I', n.nspname, c.relname) AS qualified_name,
+               string_agg(format('%I', a.attname), ', ' ORDER BY a.attnum) AS column_names
+          FROM pg_class c
+          JOIN pg_namespace n ON n.oid = c.relnamespace
+          JOIN pg_attribute a ON a.attrelid = c.oid
+         WHERE n.nspname = 'public'
+           AND c.relkind IN ('r', 'p', 'v', 'f')
+           AND a.attnum > 0
+           AND NOT a.attisdropped
+         GROUP BY n.nspname, c.relname
+    LOOP
+        EXECUTE format(
+            'REVOKE ALL PRIVILEGES (%s) ON TABLE %s FROM %I',
+            relation_row.column_names,
+            relation_row.qualified_name,
+            role_name
+        );
+    END LOOP;
+    -- Remove stale column-only grants in customer_paper before re-applying the runtime allowlist.
+    FOR relation_row IN
+        SELECT format('%I.%I', n.nspname, c.relname) AS qualified_name,
+               string_agg(format('%I', a.attname), ', ' ORDER BY a.attnum) AS column_names
+          FROM pg_class c
+          JOIN pg_namespace n ON n.oid = c.relnamespace
+          JOIN pg_attribute a ON a.attrelid = c.oid
+         WHERE n.nspname = 'customer_paper'
+           AND c.relkind IN ('r', 'p', 'v', 'f')
+           AND a.attnum > 0
+           AND NOT a.attisdropped
+         GROUP BY n.nspname, c.relname
+    LOOP
+        EXECUTE format(
+            'REVOKE ALL PRIVILEGES (%s) ON TABLE %s FROM %I',
+            relation_row.column_names,
+            relation_row.qualified_name,
+            role_name
+        );
+    END LOOP;
     EXECUTE format('GRANT USAGE ON SCHEMA customer_paper TO %I', role_name);
     FOREACH policy_table IN ARRAY ARRAY[
         'accounts','journals','journal_lines','orders','order_events','fills','position_events',
