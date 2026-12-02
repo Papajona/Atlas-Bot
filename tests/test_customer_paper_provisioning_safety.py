@@ -718,6 +718,41 @@ def test_file_backed_bootstrap_accepts_distinct_passwords_without_disclosing_the
     assert primary_password not in result.stdout + result.stderr
 
 
+
+def test_provision_verifier_fails_closed_on_unsafe_privilege_observations():
+    from scripts.provision_customer_paper_schema import _schema_verification_checks
+
+    valid = [
+        "12", "12", "10", "12", "9", "1", "2",
+        "t", "t", "t", "6", "6", "t", "t",
+    ]
+    safe_checks = _schema_verification_checks(valid)
+    assert safe_checks["paper_tables_allow_only_select_insert_and_preferences_update"] is True
+    assert safe_checks["real_money_table_privileges_denied"] is True
+    assert all(safe_checks.values())
+
+    # The final SQL observation is false when any paper table has an
+    # unexpected UPDATE/DELETE/MAINTAIN or is missing SELECT/INSERT.
+    unsafe = list(valid)
+    unsafe[-1] = "f"
+    unsafe_checks = _schema_verification_checks(unsafe)
+    assert unsafe_checks["paper_tables_allow_only_select_insert_and_preferences_update"] is False
+    assert not all(unsafe_checks.values())
+
+    unsafe_real_money = list(valid)
+    unsafe_real_money[-2] = "f"
+    real_money_checks = _schema_verification_checks(unsafe_real_money)
+    assert real_money_checks["real_money_table_privileges_denied"] is False
+    assert not all(real_money_checks.values())
+
+
+def test_provision_verifier_rejects_incomplete_privilege_observations():
+    from scripts.provision_customer_paper_schema import _schema_verification_checks
+
+    with pytest.raises(RuntimeError, match="verification output was incomplete"):
+        _schema_verification_checks(["12"] * 13)
+
+
 def test_provision_verifier_allows_updates_only_on_workspace_preferences():
     provisioner = Path("scripts/provision_customer_paper_schema.py").read_text(encoding="utf-8")
     assert "len(verification) != 14" in provisioner
