@@ -393,29 +393,34 @@ def test_gcp_secret_access_repair_fails_closed_on_conditional_accessor_binding(t
     assert sum(line.startswith("secrets add-iam-policy-binding ") for line in calls) == 1
     assert not any("secrets versions" in line for line in calls)
 
-def test_provision_verifier_matches_all_eleven_current_schema_tables_and_policy_types():
+def test_provision_verifier_matches_all_twelve_current_schema_tables_and_policy_types():
     schema = Path("scripts/customer_paper_ledger_schema.sql").read_text(encoding="utf-8")
     expected_tables = {
         "accounts", "journals", "journal_lines", "orders", "fills", "order_events",
-        "position_events", "equity_snapshots", "workspace_preferences",
+        "position_events", "equity_snapshots", "workspace_preferences", "identities",
         "market_bar_budgets", "market_bar_allocations",
     }
     actual_tables = set(re.findall(r"CREATE TABLE IF NOT EXISTS customer_paper\.(\w+)", schema))
     assert actual_tables == expected_tables
-    for table in ("accounts", "journals", "journal_lines", "orders", "fills", "order_events", "position_events", "equity_snapshots", "workspace_preferences"):
+    for table in (
+        "accounts", "journals", "journal_lines", "orders", "fills", "order_events",
+        "position_events", "equity_snapshots", "workspace_preferences", "identities",
+    ):
         assert f"ALTER TABLE customer_paper.{table} FORCE ROW LEVEL SECURITY" in schema
     assert "CREATE POLICY customer_paper_tenant" in schema
+    assert "CREATE POLICY customer_paper_identity_owner" in schema
     assert "CREATE POLICY customer_paper_bar_budget_backend" in schema
-    # Keep tenant GUC lookup in the same initplan form as the existing live schema.
     assert "current_setting(''app.customer_id''::text, true) AS current_setting" in schema
-    assert "NULLIF((SELECT current_setting" in schema
+    assert "current_setting(''app.auth_user_id''::text, true) AS current_setting" in schema
+    assert "START WITH 8100000000000000000" in schema
 
     assert "'market_bar_budgets','market_bar_allocations'" in VERIFY_SQL
     assert "policyname='customer_paper_tenant'" in VERIFY_SQL
+    assert "policyname='customer_paper_identity_owner'" in VERIFY_SQL
     assert "policyname='customer_paper_bar_budget_backend'" in VERIFY_SQL
     source = Path("scripts/provision_customer_paper_schema.py").read_text(encoding="utf-8")
-    assert "len(verification) != 13" in source
-    assert '"eleven_paper_tables_only": table_count == "11" and expected_table_count == "11"' in source
+    assert "len(verification) != 14" in source
+    assert '"twelve_paper_tables_only": table_count == "12" and expected_table_count == "12"' in source
 
 
 
