@@ -652,17 +652,20 @@ DO $paper_grants$
 DECLARE
     role_name text := 'atlas_customer_paper';
     policy_table text;
+    restricted_role text;
 BEGIN
-    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname='anon') THEN
-        EXECUTE 'REVOKE ALL ON SCHEMA customer_paper FROM anon';
-        EXECUTE 'REVOKE ALL ON ALL TABLES IN SCHEMA customer_paper FROM anon';
-        EXECUTE 'REVOKE ALL ON ALL SEQUENCES IN SCHEMA customer_paper FROM anon';
-    END IF;
-    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname='authenticated') THEN
-        EXECUTE 'REVOKE ALL ON SCHEMA customer_paper FROM authenticated';
-        EXECUTE 'REVOKE ALL ON ALL TABLES IN SCHEMA customer_paper FROM authenticated';
-        EXECUTE 'REVOKE ALL ON ALL SEQUENCES IN SCHEMA customer_paper FROM authenticated';
-    END IF;
+    -- Supabase API/service identities and the separate primary reader must never
+    -- retain access to the isolated customer-paper schema, including old objects.
+    FOREACH restricted_role IN ARRAY ARRAY[
+        'anon', 'authenticated', 'service_role', 'atlas_paper_reader'
+    ] LOOP
+        IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = restricted_role) THEN
+            EXECUTE format('REVOKE ALL ON SCHEMA customer_paper FROM %I', restricted_role);
+            EXECUTE format('REVOKE ALL ON ALL TABLES IN SCHEMA customer_paper FROM %I', restricted_role);
+            EXECUTE format('REVOKE ALL ON ALL SEQUENCES IN SCHEMA customer_paper FROM %I', restricted_role);
+            EXECUTE format('REVOKE ALL ON ALL FUNCTIONS IN SCHEMA customer_paper FROM %I', restricted_role);
+        END IF;
+    END LOOP;
     -- Remove any stale grants from previous/manual provisioning before re-applying the least-privilege contract.
     EXECUTE format('REVOKE ALL ON SCHEMA customer_paper FROM %I', role_name);
     EXECUTE format('REVOKE ALL ON ALL TABLES IN SCHEMA customer_paper FROM %I', role_name);
@@ -751,6 +754,12 @@ BEGIN
         'anon', 'authenticated', 'service_role', 'atlas_paper_reader'
     ] LOOP
         IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = role_name) THEN
+            -- Revoke schema and pre-existing object ACLs as well as the two new tables:
+            -- service_role is BYPASSRLS, so table-only revokes are not sufficient.
+            EXECUTE format('REVOKE ALL PRIVILEGES ON SCHEMA customer_paper FROM %I', role_name);
+            EXECUTE format('REVOKE ALL PRIVILEGES ON ALL TABLES IN SCHEMA customer_paper FROM %I', role_name);
+            EXECUTE format('REVOKE ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA customer_paper FROM %I', role_name);
+            EXECUTE format('REVOKE ALL PRIVILEGES ON ALL FUNCTIONS IN SCHEMA customer_paper FROM %I', role_name);
             EXECUTE format(
                 'REVOKE ALL PRIVILEGES ON TABLE customer_paper.equity_snapshots FROM %I',
                 role_name
