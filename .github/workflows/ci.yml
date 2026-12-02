@@ -796,7 +796,7 @@ jobs:
           DROP ROLE atlas_ledger_acl_grantor;
           SQL
           # Verify the app's narrow reader identity receives no access to any research table.
-          # The paper-staging preflight permits only customer_profiles/app_state SELECT.
+          # The paper-staging preflight permits only app_state SELECT; customer_profiles is not granted.
           PGPASSWORD=test_password psql -v ON_ERROR_STOP=1 -h 127.0.0.1 -U atlas -d atlas_test <<'SQL'
           DO $verify_paper_reader_research_acl$
           DECLARE
