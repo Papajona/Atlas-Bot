@@ -14,6 +14,7 @@ import pytest
 from scripts.provision_customer_paper_schema import (
     IDENTITY_SQL,
     ROLE_LOGIN_SQL,
+    SCHEMA_EXISTS_SQL,
     VERIFY_SQL,
     _connection_env,
     _pgpass_escape,
@@ -142,6 +143,7 @@ def test_role_setup_accepts_only_supabase_managed_control_plane_membership():
     assert _role_login_verified("true") is True
     assert _role_login_verified("f") is False
     assert _role_login_verified("") is False
+    assert SCHEMA_EXISTS_SQL == "SELECT (to_regnamespace('customer_paper') IS NOT NULL)::text;"
     repair_sql = _role_acl_repair_sql()
     assert repair_sql.startswith("BEGIN;")
     assert repair_sql.endswith("COMMIT;\n")
@@ -1167,6 +1169,9 @@ def test_operator_can_activate_only_a_safe_migration_created_no_login_role():
     assert "if paper_role_ok.strip().lower() not in" in source
     assert "if already_login:" in source
     assert "_role_acl_repair_sql()" in source
+    assert "SCHEMA_EXISTS_SQL" in source
+    assert 'if _psql(env, "-c", SCHEMA_EXISTS_SQL).strip().lower() in {"t", "true"}:' in source
+    assert "_run_role_acl_repair(env, Path(temporary))" in source
     assert "No connection URI was written or rotated." in source
     assert "preserve its current password" in source
     assert "_role_setup_sql(password, create_role=not role_exists)" in source
