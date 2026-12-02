@@ -1467,4 +1467,4 @@ def test_paper_portfolio_database_outage_returns_service_unavailable(monkeypatch
         headers={"Authorization": "Bearer verified-customer-token"},
     )
     assert response.status_code == 503
-    assert response.json()["detail"] == "Customer paper database is temporarily unavailable"
+    assert response.json()["detail"] == "Staging database dependency is temporarily unavailable"
