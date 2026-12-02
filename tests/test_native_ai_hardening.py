@@ -241,3 +241,29 @@ def test_benchmark_scoring_rejects_huge_integer_without_overflow():
 
     assert checks == [{"field": "risk_per_trade", "passed": False}]
     assert failures == ["field mismatch: risk_per_trade"]
+
+def test_documented_benchmark_command_runs_from_repository_root_without_pythonpath():
+    import json
+    import os
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    repo_root = Path(__file__).resolve().parents[1]
+    environment = os.environ.copy()
+    environment.pop("PYTHONPATH", None)
+    result = subprocess.run(
+        [sys.executable, "scripts/eval_native_ai.py", "--json"],
+        cwd=repo_root,
+        env=environment,
+        capture_output=True,
+        text=True,
+        timeout=90,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    report = json.loads(result.stdout)
+    assert report["network_calls"] == 0
+    assert report["cases"] > 0
+    assert report["dataset"]["source"] == "repository_fixture"
+
