@@ -426,6 +426,12 @@ def test_provision_verifier_matches_all_twelve_current_schema_tables_and_policy_
     assert identity_range_guard.index("to_regclass('customer_paper.identities')") < (
         identity_range_guard.index("MAX(customer_id)")
     )
+    assert "GREATEST(" in identity_range_guard
+    for table in (
+        "accounts", "journals", "journal_lines", "orders", "fills",
+        "order_events", "position_events", "equity_snapshots", "workspace_preferences",
+    ):
+        assert f"FROM customer_paper.{table}" in identity_range_guard
     assert "existing_max >= 8100000000000000000" in identity_range_guard
 
     assert "'market_bar_budgets','market_bar_allocations'" in VERIFY_SQL
@@ -1112,3 +1118,31 @@ def test_operator_can_activate_only_a_safe_migration_created_no_login_role():
     activate_sql = provisioner._role_setup_sql("dummy", create_role=False)
     assert "ALTER ROLE atlas_customer_paper LOGIN" in activate_sql
     assert "CREATE ROLE atlas_customer_paper" not in activate_sql
+
+def test_paper_identity_range_guard_includes_order_only_legacy_tenants():
+    tenant_tables = (
+        "accounts", "journals", "journal_lines", "orders", "fills",
+        "order_events", "position_events", "equity_snapshots", "workspace_preferences",
+    )
+    sources = (
+        Path("scripts/customer_paper_ledger_schema.sql").read_text(encoding="utf-8"),
+        Path(
+            "supabase/migrations/20261202162954_atlas_customer_paper_equity_history_and_workspace_preferences.sql"
+        ).read_text(encoding="utf-8"),
+        Path(
+            "supabase/migrations/20261202164456_atlas_customer_paper_auth_identities.sql"
+        ).read_text(encoding="utf-8"),
+    )
+    for source in sources:
+        assert "DO $atlas_paper_identity_range$" in source
+        guard = source.split("DO $atlas_paper_identity_range$", 1)[1].split(
+            "$atlas_paper_identity_range$;", 1
+        )[0]
+        assert "GREATEST(" in guard
+        for table in tenant_tables:
+            assert f"FROM customer_paper.{table}" in guard
+        # This regression is specifically for a legacy orders-only tenant whose
+        # ID is absent from accounts: it must still push the new identity sequence
+        # start above that order's tenant ID.
+        assert "FROM customer_paper.orders" in guard
+        assert "existing_max >= 8100000000000000000" in guard
