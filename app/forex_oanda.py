@@ -334,7 +334,12 @@ class OandaBroker:
                 return None
             if not component.is_finite() or component < 0:
                 return None
-            fee_total += component
+            try:
+                fee_total += component
+            except ArithmeticError:
+                return None
+            if not fee_total.is_finite():
+                return None
             observed_fee_component = True
         if not observed_fee_component:
             return None
@@ -354,18 +359,34 @@ class OandaBroker:
                 return None
             if not quote_to_home.is_finite() or quote_to_home <= 0:
                 return None
-            fee_total = fee_total / quote_to_home
-            if not fee_total.is_finite() or fee_total < 0:
+            try:
+                converted_fee = fee_total / quote_to_home
+            except ArithmeticError:
+                # A malformed/extreme provider factor is not fee evidence.
                 return None
+            if (
+                not converted_fee.is_finite()
+                or converted_fee < 0
+                or fee_total > 0 and converted_fee == 0
+            ):
+                return None
+            fee_total = converted_fee
             fee_currency = quote_currency
+
+        try:
+            amount_text = format(amount.normalize(), "f")
+            price_text = format(price.normalize(), "f")
+            fee_text = format(fee_total.normalize(), "f")
+        except ArithmeticError:
+            return None
 
         return [{
             "id": transaction_id,
             "order": durable_order_id,
-            "amount": format(amount.normalize(), "f"),
-            "price": format(price.normalize(), "f"),
+            "amount": amount_text,
+            "price": price_text,
             "fee": {
-                "cost": format(fee_total.normalize(), "f"),
+                "cost": fee_text,
                 "currency": fee_currency,
             },
         }]
