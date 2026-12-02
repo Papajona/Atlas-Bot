@@ -454,187 +454,172 @@ def test_customer_middleware_applies_a_separate_per_customer_market_scanner_quot
     assert limited.headers["Retry-After"] == "60"
 
 
-def test_paper_customer_auth_rejects_aal1_before_querying_database(monkeypatch):
+def test_paper_customer_auth_rejects_aal1_before_paper_identity_lookup(monkeypatch):
     async def fake_customer_claims(_authorization, require_aal2=True):
-        return {"sub": "supabase-user-1", "aal": "aal1"}
+        return {"sub": "8e9c7e76-f8b6-4caa-96c4-0e451f4e2fb7", "aal": "aal1"}
 
-    class ReadOnlyDatabase:
-        execute_calls = 0
+    async def unexpected_identity_lookup(**_kwargs):
+        raise AssertionError("an AAL1 token must not access the paper identity registry")
 
-        async def execute(self, _query):
-            self.execute_calls += 1
-            raise AssertionError("database must not be queried for an AAL1 token")
-
-    db = ReadOnlyDatabase()
     monkeypatch.setattr(paper_staging, "customer_claims", fake_customer_claims)
+    monkeypatch.setattr(paper_staging, "get_customer_paper_identity", unexpected_identity_lookup)
 
     with pytest.raises(HTTPException) as exc:
-        asyncio.run(paper_staging.get_existing_customer("Bearer test", db))
+        asyncio.run(paper_staging.get_existing_customer("Bearer test"))
 
     assert exc.value.status_code == 403
-    assert db.execute_calls == 0
 
 
-def test_paper_customer_auth_requires_an_existing_profile_and_never_self_registers(monkeypatch):
+def test_paper_customer_auth_requires_a_provisioned_paper_identity_and_never_self_registers(monkeypatch):
     async def fake_customer_claims(_authorization, require_aal2=True):
-        return {"sub": "supabase-user-2", "aal": "aal2"}
+        return {"sub": "8e9c7e76-f8b6-4caa-96c4-0e451f4e2fb7", "aal": "aal2"}
 
-    class QueryResult:
-        def one_or_none(self):
-            return None
+    identity_calls = []
 
-    class ReadOnlyDatabase:
-        execute_calls = 0
+    async def missing_identity(**kwargs):
+        identity_calls.append(kwargs)
+        return None
 
-        async def execute(self, _query):
-            self.execute_calls += 1
-            return QueryResult()
-
-    db = ReadOnlyDatabase()
     monkeypatch.setattr(paper_staging, "customer_claims", fake_customer_claims)
+    monkeypatch.setattr(paper_staging, "get_customer_paper_identity", missing_identity)
 
     with pytest.raises(HTTPException) as exc:
-        asyncio.run(paper_staging.get_existing_customer("Bearer test", db))
+        asyncio.run(paper_staging.get_existing_customer("Bearer test"))
 
     assert exc.value.status_code == 403
-    assert "already exist" in exc.value.detail
-    assert db.execute_calls == 1
-    assert not hasattr(db, "add")
-    assert not hasattr(db, "flush")
+    assert "Paper profile must be provisioned" in exc.value.detail
+    assert identity_calls == [{
+        "auth_user_id": "8e9c7e76-f8b6-4caa-96c4-0e451f4e2fb7"
+    }]
 
 
-def test_paper_customer_auth_returns_only_an_active_existing_profile(monkeypatch):
-    profile = SimpleNamespace(id=42, auth_user_id="8e9c7e76-f8b6-4caa-96c4-0e451f4e2fb7", status="ACTIVE")
+def test_paper_customer_auth_resolves_only_the_isolated_paper_tenant(monkeypatch):
+    auth_user_id = "8e9c7e76-f8b6-4caa-96c4-0e451f4e2fb7"
+    paper_customer_id = 8100000000000000000
 
     async def fake_customer_claims(_authorization, require_aal2=True):
-        return {"sub": profile.auth_user_id, "aal": "aal2"}
+        return {"sub": auth_user_id, "aal": "aal2"}
 
-    class QueryResult:
-        def __init__(self, row=None, values=()):
-            self.row = row
-            self.values = values
+    async def fake_identity_lookup(*, auth_user_id: str):
+        assert auth_user_id == "8e9c7e76-f8b6-4caa-96c4-0e451f4e2fb7"
+        return paper_customer_id
 
-        def one_or_none(self):
-            return self.row
+    async def unexpected_primary_db_read(**_kwargs):
+        raise AssertionError("paper authentication must not read public customer_profiles")
 
-        def scalars(self):
-            return SimpleNamespace(all=lambda: list(self.values))
-
-    class ReadOnlyDatabase:
-        statements = []
-
-        async def execute(self, query):
-            self.statements.append(query)
-            selected = {column.name for column in query.selected_columns}
-            if selected == {"id", "auth_user_id", "status", "has_stored_email"}:
-                return QueryResult(
-                    row=SimpleNamespace(
-                        id=profile.id,
-                        auth_user_id=profile.auth_user_id,
-                        status=profile.status,
-                        has_stored_email=True,
-                    )
-                )
-            return QueryResult(values=[])
-
-    db = ReadOnlyDatabase()
     monkeypatch.setattr(paper_staging, "customer_claims", fake_customer_claims)
-
+    monkeypatch.setattr(paper_staging, "get_customer_paper_identity", fake_identity_lookup)
     result_profile, claims = asyncio.run(
-        paper_staging.get_existing_customer("Bearer test", db)
+        paper_staging.get_existing_customer("Bearer test")
     )
 
-    assert result_profile.id == profile.id
-    assert result_profile.auth_user_id == profile.auth_user_id
-    assert result_profile.status == profile.status
+    assert result_profile.id == paper_customer_id
+    assert result_profile.auth_user_id == auth_user_id
+    assert result_profile.status == "ACTIVE"
+    assert result_profile.identity_review_required is False
     assert claims["aal"] == "aal2"
-    selected = {column.name for column in db.statements[0].selected_columns}
-    assert selected == {"id", "auth_user_id", "status", "has_stored_email"}
-    assert "email" not in selected and "display_name" not in selected
-    assert len(db.statements) == 1
 
 
-def test_paper_customer_auth_rejects_uuid_profile_while_legacy_auth_references_exist(monkeypatch):
-    profile_id = "8e9c7e76-f8b6-4caa-96c4-0e451f4e2fb7"
+def test_paper_customer_auth_is_independent_of_unmapped_legacy_public_profiles(monkeypatch):
+    auth_user_id = "8e9c7e76-f8b6-4caa-96c4-0e451f4e2fb7"
 
     async def fake_customer_claims(_authorization, require_aal2=True):
-        return {"sub": profile_id, "aal": "aal2"}
+        return {"sub": auth_user_id, "aal": "aal2"}
 
-    class QueryResult:
-        def __init__(self, row=None, values=()):
-            self.row = row
-            self.values = values
+    async def fake_identity_lookup(*, auth_user_id: str):
+        return 8100000000000000001
 
-        def one_or_none(self):
-            return self.row
-
-        def scalars(self):
-            return SimpleNamespace(all=lambda: list(self.values))
-
-    class ReadOnlyDatabase:
-        calls = 0
-
-        async def execute(self, _query):
-            self.calls += 1
-            if self.calls == 1:
-                return QueryResult(
-                    row=SimpleNamespace(
-                        id=42, auth_user_id=profile_id, status="ACTIVE",
-                        has_stored_email=False,
-                    )
-                )
-            return QueryResult(values=["legacy-tron-reference"])
-
-    db = ReadOnlyDatabase()
     monkeypatch.setattr(paper_staging, "customer_claims", fake_customer_claims)
+    monkeypatch.setattr(paper_staging, "get_customer_paper_identity", fake_identity_lookup)
+    profile, _claims = asyncio.run(
+        paper_staging.get_existing_customer("Bearer test")
+    )
+
+    assert profile.id == 8100000000000000001
+    assert profile.identity_review_required is False
+
+
+def test_paper_profile_provision_creates_only_an_aal2_paper_identity(monkeypatch):
+    auth_user_id = "8e9c7e76-f8b6-4caa-96c4-0e451f4e2fb7"
+    calls = []
+
+    async def fake_claims(_authorization, require_aal2=True):
+        assert require_aal2 is True
+        return {"sub": auth_user_id, "aal": "aal2"}
+
+    async def fake_auth_user(token):
+        assert token == "test-token"
+        return {
+            "id": auth_user_id,
+            "email": "paper-user@example.test",
+            "email_confirmed_at": "2026-12-02T10:00:00Z",
+        }
+
+    async def fake_mfa_state(_authorization):
+        return {"enabled": True, "aal": "aal2"}
+
+    async def fake_paper_guard():
+        return None
+
+    async def fake_create_identity(*, auth_user_id: str):
+        calls.append(auth_user_id)
+        return {"customer_id": 8100000000000000002, "created": True}
+
+    async def forbidden_edge_function(*_args, **_kwargs):
+        raise AssertionError("paper provisioning must not mutate public customer profiles")
+
+    monkeypatch.setattr(paper_staging, "customer_claims", fake_claims)
+    monkeypatch.setattr(paper_staging, "_bearer_token", lambda _authorization: "test-token")
+    monkeypatch.setattr(paper_staging, "_supabase_user", fake_auth_user)
+    monkeypatch.setattr(paper_staging, "_customer_mfa_state", fake_mfa_state)
+    monkeypatch.setattr(paper_staging, "_paper_state_guard", fake_paper_guard)
+    monkeypatch.setattr(paper_staging, "get_or_create_customer_paper_identity", fake_create_identity)
+    monkeypatch.setattr(paper_staging, "_supabase_request", forbidden_edge_function)
+
+    result = asyncio.run(
+        paper_staging.paper_customer_profile_provision("Bearer test-token")
+    )
+
+    assert result == {
+        "status": "PROVISIONED",
+        "customer_id": 8100000000000000002,
+        "account_status": "ACTIVE",
+        "paper_only": True,
+    }
+    assert calls == [auth_user_id]
+
+
+def test_paper_profile_provision_rejects_missing_verified_totp_before_mapping(monkeypatch):
+    auth_user_id = "8e9c7e76-f8b6-4caa-96c4-0e451f4e2fb7"
+
+    async def fake_claims(_authorization, require_aal2=True):
+        return {"sub": auth_user_id, "aal": "aal2"}
+
+    async def fake_auth_user(_token):
+        return {
+            "id": auth_user_id,
+            "email": "paper-user@example.test",
+            "email_confirmed_at": "2026-12-02T10:00:00Z",
+        }
+
+    async def fake_mfa_state(_authorization):
+        return {"enabled": False, "aal": "aal2"}
+
+    async def unexpected_create(**_kwargs):
+        raise AssertionError("unverified TOTP must not create a paper identity")
+
+    monkeypatch.setattr(paper_staging, "customer_claims", fake_claims)
+    monkeypatch.setattr(paper_staging, "_bearer_token", lambda _authorization: "test-token")
+    monkeypatch.setattr(paper_staging, "_supabase_user", fake_auth_user)
+    monkeypatch.setattr(paper_staging, "_customer_mfa_state", fake_mfa_state)
+    monkeypatch.setattr(paper_staging, "get_or_create_customer_paper_identity", unexpected_create)
 
     with pytest.raises(HTTPException) as exc:
-        asyncio.run(paper_staging.get_existing_customer("Bearer test", db))
-
-    assert exc.value.status_code == 409
-    assert "legacy customer identities are manually reviewed" in exc.value.detail
-    assert db.calls == 2
-
-
-
-def test_pending_paper_identity_does_not_materialize_encrypted_email_without_keyring(monkeypatch):
-    auth_id = "8e9c7e76-f8b6-4caa-96c4-0e451f4e2fb7"
-
-    async def fake_customer_claims(_authorization, require_aal2=True):
-        return {"sub": auth_id, "aal": "aal2"}
-
-    class Result:
-        def one_or_none(self):
-            return SimpleNamespace(
-                id=42, auth_user_id=auth_id,
-                status="PENDING_IDENTITY_REVIEW",
-                has_stored_email=False,
-            )
-
-        def scalars(self):
-            return SimpleNamespace(all=lambda: [])
-
-    class ReadOnlyDatabase:
-        statements = []
-
-        async def execute(self, query):
-            self.statements.append(query)
-            return Result()
-
-    db = ReadOnlyDatabase()
-    monkeypatch.setattr(paper_staging, "customer_claims", fake_customer_claims)
-
-    profile, _claims = asyncio.run(
-        paper_staging.get_existing_customer(
-            "Bearer test", db, allow_identity_review_summary=True
+        asyncio.run(
+            paper_staging.paper_customer_profile_provision("Bearer test-token")
         )
-    )
-
-    assert profile.status == "PENDING_IDENTITY_REVIEW"
-    assert profile.identity_review_required is True
-    selected_names = {column.name for column in db.statements[0].selected_columns}
-    assert "email" not in selected_names
-    assert "has_stored_email" in selected_names
+    assert exc.value.status_code == 403
+    assert "verified TOTP" in exc.value.detail
 
 
 @pytest.mark.parametrize("flag,enabled", [
@@ -1213,33 +1198,31 @@ def test_paper_portfolio_equity_snapshot_failure_is_best_effort(monkeypatch, cap
     assert "returning portfolio without a new history point" in caplog.text
 
 
-def test_paper_staging_legacy_identity_predicates_match_partial_indexes():
-    from sqlalchemy.dialects import postgresql, sqlite
-
-    from app.db import _UUID_AUTH_REFERENCE_GLOB, _UUID_AUTH_REFERENCE_PATTERN
-
-    source = Path(paper_staging.__file__).read_text(encoding="utf-8")
-    assert "_UUID_AUTH_REFERENCE_PATTERN" in source
-    assert "_UUID_AUTH_REFERENCE_GLOB" in source
-    assert "literal_column(f\"'{_UUID_AUTH_REFERENCE_PATTERN}'\")" in source
-    assert "literal_column(f\"'{_UUID_AUTH_REFERENCE_GLOB}'\")" in source
-
-    postgres_sql = (
-        paper_staging.select(paper_staging.CustomerProfile.id).where(
-            paper_staging.CustomerProfile.auth_user_id.op("!~*")(
-                paper_staging.literal_column(f"'{_UUID_AUTH_REFERENCE_PATTERN}'")
-            )
-        ).compile(dialect=postgresql.dialect())
-    )
-    sqlite_sql = (
-        paper_staging.select(paper_staging.CustomerProfile.id).where(
-            paper_staging.func.lower(paper_staging.CustomerProfile.auth_user_id).op("NOT GLOB")(
-                paper_staging.literal_column(f"'{_UUID_AUTH_REFERENCE_GLOB}'")
-            )
-        ).compile(dialect=sqlite.dialect())
+def test_paper_identity_tenant_policy_requires_exact_auth_uuid_initplan():
+    from app.customer_paper_ledger import (
+        _identity_policy_expression_is_exact,
+        _identity_policy_validation_error,
     )
 
-    assert _UUID_AUTH_REFERENCE_PATTERN in str(postgres_sql)
-    assert _UUID_AUTH_REFERENCE_PATTERN not in postgres_sql.params.values()
-    assert _UUID_AUTH_REFERENCE_GLOB in str(sqlite_sql)
-    assert _UUID_AUTH_REFERENCE_GLOB not in sqlite_sql.params.values()
+    expression = (
+        "(auth_user_id = (NULLIF(( SELECT current_setting('app.auth_user_id'::text, true) "
+        "AS current_setting), ''::text))::uuid)"
+    )
+    assert _identity_policy_expression_is_exact(expression)
+    assert not _identity_policy_expression_is_exact(
+        expression.replace("app.auth_user_id", "app.customer_id")
+    )
+
+    policy = {
+        "policyname": "customer_paper_identity_owner",
+        "cmd": "ALL",
+        "permissive": "PERMISSIVE",
+        "qual": expression,
+        "with_check": expression,
+        "roles": ["atlas_customer_paper"],
+    }
+    assert _identity_policy_validation_error(policy, "atlas_customer_paper") is None
+    policy["roles"] = ["authenticated", "atlas_customer_paper"]
+    assert "ROLE" in _identity_policy_validation_error(policy, "atlas_customer_paper")
+
+
