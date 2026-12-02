@@ -63,6 +63,11 @@ ROLE_EXISTS_SQL = "SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname='atlas_cu
 ROLE_LOGIN_SQL = "SELECT COALESCE((SELECT rolcanlogin FROM pg_roles WHERE rolname='atlas_customer_paper'), false)::text;"
 
 
+def _role_login_verified(readback: str) -> bool:
+    """Accept only an explicit PostgreSQL true value from the role read-back."""
+    return str(readback or "").strip().lower() in {"t", "true"}
+
+
 # CREATE ROLE authority does not automatically confer authority to grant CONNECT.
 # Accept database ownership/superuser authority or an explicit CONNECT grant option.
 ROLE_GRANT_AUTHORITY_SQL = """
@@ -260,6 +265,10 @@ def _role_setup_sql(password: str, *, create_role: bool = True) -> str:
         # Supabase may add postgres as a non-inheriting, non-settable ADMIN OPTION
         # member, granted by supabase_admin. IDENTITY_SQL validates its safe shape.
         + f"ALTER ROLE atlas_customer_paper PASSWORD '{escaped_password}';\n"
+        + "REVOKE ALL PRIVILEGES ON SCHEMA public FROM atlas_customer_paper;\n"
+        + "REVOKE ALL PRIVILEGES ON ALL TABLES IN SCHEMA public FROM atlas_customer_paper;\n"
+        + "REVOKE ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA public FROM atlas_customer_paper;\n"
+        + "REVOKE ALL PRIVILEGES ON ALL FUNCTIONS IN SCHEMA public FROM atlas_customer_paper;\n"
         + "GRANT CONNECT ON DATABASE postgres TO atlas_customer_paper;\n"
         + "COMMIT;\n"
     )
@@ -430,8 +439,13 @@ def main() -> int:
             finally:
                 role_file_path.unlink(missing_ok=True)
             verify_role = _psql(env, "-c", IDENTITY_SQL).split("|")
-            if len(verify_role) != 7 or verify_role[5].strip().lower() not in {"true", "t"}:
-                raise RuntimeError("Role creation may have committed but read-back verification failed; preserve the protected URL file, inspect manually, and keep the feature disabled")
+            login_verified = _role_login_verified(_psql(env, "-c", ROLE_LOGIN_SQL))
+            if (
+                len(verify_role) != 7
+                or verify_role[5].strip().lower() not in {"true", "t"}
+                or not login_verified
+            ):
+                raise RuntimeError("Role creation may have committed but safe-attribute or LOGIN read-back verification failed; preserve the protected URL file, inspect manually, and keep the feature disabled")
             print("PASS: least-privilege atlas_customer_paper login created and verified.")
             print("A mode-0600 connection URI file was written; the generated password was not printed.")
             print(f"Securely transfer this file into the approved secret store as CUSTOMER_PAPER_DATABASE_URL: {output_path}")
