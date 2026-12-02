@@ -13,7 +13,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 from sqlalchemy import text
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.exc import OperationalError, SQLAlchemyError
 
 from app import customer_paper_api as paper_api
 from app import customer_paper_lifecycle as paper_lifecycle
@@ -1473,7 +1473,7 @@ def test_manual_paper_api_returns_conflict_for_failed_deferred_mark_loader(monke
         paper_api.CustomerPaperLedgerUnavailable("paper database is unavailable")
     )
     database_error = paper_api._handle_paper_error(
-        SQLAlchemyError("private database diagnostic")
+        OperationalError("SELECT", {}, Exception("private database diagnostic"))
     )
     invariant_error = paper_api._handle_paper_error(
         paper_api.CustomerPaperLedgerInvariantError("ledger integrity defect")
@@ -1481,6 +1481,8 @@ def test_manual_paper_api_returns_conflict_for_failed_deferred_mark_loader(monke
     unexpected_error = paper_api._handle_paper_error(RuntimeError("unexpected defect"))
     assert unavailable_error.status_code == 503
     assert database_error.status_code == 503
+    query_error = paper_api._handle_paper_error(SQLAlchemyError("private SQL query defect"))
+    assert query_error.status_code == 500
     assert invariant_error.status_code == 500
     assert unexpected_error.status_code == 500
     assert "private database diagnostic" not in database_error.detail
