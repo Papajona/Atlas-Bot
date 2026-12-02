@@ -75,6 +75,30 @@ REVOKE ALL PRIVILEGES ON SCHEMA public FROM atlas_customer_paper;
 REVOKE ALL PRIVILEGES ON ALL TABLES IN SCHEMA public FROM atlas_customer_paper;
 REVOKE ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA public FROM atlas_customer_paper;
 REVOKE ALL PRIVILEGES ON ALL FUNCTIONS IN SCHEMA public FROM atlas_customer_paper;
+DO $revoke_public_column_acl$
+DECLARE
+    relation_row record;
+BEGIN
+    FOR relation_row IN
+        SELECT format('%I.%I', n.nspname, c.relname) AS qualified_name,
+               string_agg(format('%I', a.attname), ', ' ORDER BY a.attnum) AS column_names
+          FROM pg_class c
+          JOIN pg_namespace n ON n.oid = c.relnamespace
+          JOIN pg_attribute a ON a.attrelid = c.oid
+         WHERE n.nspname = 'public'
+           AND c.relkind IN ('r', 'p', 'v', 'f')
+           AND a.attnum > 0
+           AND NOT a.attisdropped
+         GROUP BY n.nspname, c.relname
+    LOOP
+        EXECUTE format(
+            'REVOKE ALL PRIVILEGES (%s) ON TABLE %s FROM atlas_customer_paper',
+            relation_row.column_names,
+            relation_row.qualified_name
+        );
+    END LOOP;
+END
+$revoke_public_column_acl$;
 COMMIT;
 """
 
@@ -280,6 +304,30 @@ def _role_setup_sql(password: str, *, create_role: bool = True) -> str:
         + "REVOKE ALL PRIVILEGES ON ALL TABLES IN SCHEMA public FROM atlas_customer_paper;\n"
         + "REVOKE ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA public FROM atlas_customer_paper;\n"
         + "REVOKE ALL PRIVILEGES ON ALL FUNCTIONS IN SCHEMA public FROM atlas_customer_paper;\n"
+        + "DO $revoke_public_column_acl$\n"
+        + "DECLARE\n"
+        + "    relation_row record;\n"
+        + "BEGIN\n"
+        + "    FOR relation_row IN\n"
+        + "        SELECT format('%I.%I', n.nspname, c.relname) AS qualified_name,\n"
+        + "               string_agg(format('%I', a.attname), ', ' ORDER BY a.attnum) AS column_names\n"
+        + "          FROM pg_class c\n"
+        + "          JOIN pg_namespace n ON n.oid = c.relnamespace\n"
+        + "          JOIN pg_attribute a ON a.attrelid = c.oid\n"
+        + "         WHERE n.nspname = 'public'\n"
+        + "           AND c.relkind IN ('r', 'p', 'v', 'f')\n"
+        + "           AND a.attnum > 0\n"
+        + "           AND NOT a.attisdropped\n"
+        + "         GROUP BY n.nspname, c.relname\n"
+        + "    LOOP\n"
+        + "        EXECUTE format(\n"
+        + "            'REVOKE ALL PRIVILEGES (%s) ON TABLE %s FROM atlas_customer_paper',\n"
+        + "            relation_row.column_names,\n"
+        + "            relation_row.qualified_name\n"
+        + "        );\n"
+        + "    END LOOP;\n"
+        + "END\n"
+        + "$revoke_public_column_acl$;\n"
         + "GRANT CONNECT ON DATABASE postgres TO atlas_customer_paper;\n"
         + "COMMIT;\n"
     )
