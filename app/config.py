@@ -66,6 +66,20 @@ def _is_loopback_host_override(value: str) -> bool:
     return True
 
 
+def _is_alembic_migration_context_active() -> bool:
+    """Return true only while Alembic has installed its active EnvironmentContext."""
+    try:
+        from alembic import context as alembic_context
+
+        # Alembic's context module is a proxy. Accessing .config outside an
+        # EnvironmentContext raises NameError; during env.py execution it resolves
+        # to the active migration Config object.
+        _ = alembic_context.config
+    except (AttributeError, NameError):
+        return False
+    return True
+
+
 def _is_local_database_url(database_url: str) -> bool:
     """Return true only when every effective database host is loopback-local."""
     value = str(database_url or "").strip()
@@ -758,11 +772,10 @@ class Settings(BaseSettings):
                 raise ValueError(
                     "legacy ADMIN_TOKEN is not allowed against a remote database"
                 )
-            # Alembic imports app.db to load metadata. Its env.py sets this
-            # process-local marker before importing app.db, allowing an explicitly
-            # supplied recovery DATABASE_URL without weakening application startup.
-            # Ordinary development app processes still reject every remote target.
-            if os.environ.get("ATLAS_ALEMBIC_MIGRATION_MODE") != "1":
+            # Alembic imports app.db to load metadata. Permit a remote recovery
+            # URL only while Alembic's own EnvironmentContext is active; a plain
+            # environment variable must never grant this exception to an app process.
+            if not _is_alembic_migration_context_active():
                 raise ValueError(
                     "development environment may not point at a remote database"
                 )
