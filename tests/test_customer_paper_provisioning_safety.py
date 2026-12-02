@@ -1146,3 +1146,33 @@ def test_paper_identity_range_guard_includes_order_only_legacy_tenants():
         # start above that order's tenant ID.
         assert "FROM customer_paper.orders" in guard
         assert "existing_max >= 8100000000000000000" in guard
+
+def test_existing_paper_identity_sequence_is_resynced_above_all_tenant_tables():
+    sources = (
+        Path("scripts/customer_paper_ledger_schema.sql").read_text(encoding="utf-8"),
+        Path(
+            "supabase/migrations/20261202162954_atlas_customer_paper_equity_history_and_workspace_preferences.sql"
+        ).read_text(encoding="utf-8"),
+        Path(
+            "supabase/migrations/20261202164456_atlas_customer_paper_auth_identities.sql"
+        ).read_text(encoding="utf-8"),
+    )
+    tenant_tables = (
+        "accounts", "journals", "journal_lines", "orders", "fills",
+        "order_events", "position_events", "equity_snapshots", "workspace_preferences",
+    )
+    for source in sources:
+        assert "DO $atlas_paper_identity_sequence_sync$" in source
+        sync = source.split("DO $atlas_paper_identity_sequence_sync$", 1)[1].split(
+            "$atlas_paper_identity_sequence_sync$;", 1
+        )[0]
+        assert "FROM customer_paper.identities" in sync
+        assert "FROM customer_paper.identities_customer_id_seq" in sync
+        assert "CASE WHEN is_called THEN last_value ELSE last_value - 1 END" in sync
+        assert "PERFORM setval(" in sync
+        assert "'customer_paper.identities_customer_id_seq'::regclass" in sync
+        assert "next_customer_id" in sync
+        assert "next_customer_id,\n        false" in sync
+        assert "customer paper tenant ID space is exhausted" in sync
+        for table in tenant_tables:
+            assert f"FROM customer_paper.{table}" in sync
