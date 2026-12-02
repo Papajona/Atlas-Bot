@@ -19,11 +19,13 @@ def fee_quality_is_verified(quality: str | None) -> bool:
 
 
 def split_symbol(symbol: str) -> tuple[str, str]:
-    """'BTC/USDT' or 'BTC/USDT:USDT' -> ('BTC', 'USDT')."""
+    """Return the base/quote currencies for slash or OANDA underscore pairs."""
     pair = str(symbol or "").split(":", 1)[0]
-    if "/" in pair:
-        base, quote = pair.split("/", 1)
-        return base.strip().upper(), quote.strip().upper()
+    separator = "/" if "/" in pair else "_" if pair.count("_") == 1 else ""
+    if separator:
+        base, quote = pair.split(separator, 1)
+        if base.strip() and quote.strip():
+            return base.strip().upper(), quote.strip().upper()
     return pair.strip().upper(), ""
 
 
