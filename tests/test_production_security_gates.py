@@ -340,7 +340,7 @@ def test_staging_identity_preflight_allows_same_project_and_checks_read_only_pap
     assert "to_jsonb(m) ? 'inherit_option'" in workflow
     assert "to_jsonb(m) ? 'set_option'" in workflow
     assert "no migration or write was executed" in workflow
-    assert "can access only customer_profiles/app_state" in workflow
+    assert "can read only app_state. customer_profiles access is not granted" in workflow
     assert "EXPECTED_ALEMBIC_HEAD" not in workflow
     assert "alembic upgrade" not in workflow
 
@@ -641,7 +641,8 @@ def test_paper_reader_provisioning_is_no_write_and_no_public_schema_create():
     sql = (ROOT / "scripts" / "provision_atlas_paper_reader.sql").read_text(encoding="utf-8")
     assert "CREATE ROLE atlas_paper_reader" in sql
     assert "LOGIN NOINHERIT BYPASSRLS" in sql
-    assert "GRANT SELECT ON TABLE public.customer_profiles, public.app_state" in sql
+    assert "GRANT SELECT ON TABLE public.app_state" in sql
+    assert "GRANT SELECT ON TABLE public.customer_profiles" not in sql
     assert "REVOKE ALL PRIVILEGES ON ALL TABLES IN SCHEMA public FROM atlas_paper_reader" in sql
     assert "REVOKE ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA public FROM atlas_paper_reader" in sql
     assert "ALTER ROLE atlas_paper_reader SET default_transaction_read_only = on" in sql
