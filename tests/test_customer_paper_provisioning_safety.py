@@ -164,6 +164,10 @@ def test_paper_schema_migration_revokes_service_and_reader_access():
     assert "REVOKE ALL ON ALL SEQUENCES IN SCHEMA customer_paper FROM %I" in migration
     assert "REVOKE ALL ON ALL FUNCTIONS IN SCHEMA customer_paper FROM %I" in migration
     assert "GRANT SELECT, INSERT ON customer_paper.%I TO %I" in migration
+    for restricted_role in ("service_role", "atlas_paper_reader", "anon", "authenticated"):
+        assert restricted_role in migration
+    assert "REVOKE ALL ON SCHEMA customer_paper FROM %I" in migration
+    assert "REVOKE ALL ON ALL FUNCTIONS IN SCHEMA customer_paper FROM %I" in migration
 
 
 def test_runtime_customer_paper_uri_requires_tls_and_encodes_credentials():
