@@ -243,14 +243,19 @@ def test_request_body_timeout_settings_are_finite_positive_and_ordered():
 def test_remote_development_database_is_allowed_only_during_active_alembic_context(monkeypatch):
     database_url = "postgresql+asyncpg://atlas:secret@recovery.example.com:5432/recovery"
 
+    # CI may define a legacy shared token globally; isolate the remote-target
+    # check so it proves the database guard itself, then test the token ban below.
+    monkeypatch.delenv("ADMIN_TOKEN", raising=False)
+    monkeypatch.delenv("admin_token", raising=False)
+
     # A caller-supplied environment variable must not grant a runtime bypass.
     monkeypatch.setenv("ATLAS_ALEMBIC_MIGRATION_MODE", "1")
     with pytest.raises(ValueError, match="development environment may not point at a remote database"):
-        Settings(environment="development", database_url=database_url)
+        Settings(environment="development", database_url=database_url, admin_token="")
 
     monkeypatch.delenv("ATLAS_ALEMBIC_MIGRATION_MODE", raising=False)
     with pytest.raises(ValueError, match="development environment may not point at a remote database"):
-        Settings(environment="development", database_url=database_url)
+        Settings(environment="development", database_url=database_url, admin_token="")
 
     config_source = (Path(__file__).resolve().parents[1] / "app" / "config.py").read_text(
         encoding="utf-8"
