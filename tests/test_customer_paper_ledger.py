@@ -27,6 +27,8 @@ from app.customer_paper_ledger import (
     CustomerPaperIdempotencyConflict,
     CustomerPaperLedgerBlocked,
     _tenant_policy_expression_is_exact,
+    _identity_policy_expression_is_exact,
+    _identity_policy_validation_error,
     _single_line_policy_diagnostic,
     _tenant_policy_validation_error,
     _validated_paper_journal,
@@ -1610,6 +1612,173 @@ def test_customer_paper_policy_validator_accepts_exact_statement_constant_subque
         "''::text)::bigint))"
     )
     assert _tenant_policy_expression_is_exact(wrong_guc_with_uppercase) is False
+
+def test_paper_identity_policy_validator_accepts_only_auth_uuid_owner_predicate():
+    exact = (
+        "(auth_user_id = (NULLIF(( SELECT current_setting('app.auth_user_id'::text, true) "
+        "AS current_setting), ''::text))::uuid)"
+    )
+    assert _identity_policy_expression_is_exact(exact) is True
+    assert _identity_policy_expression_is_exact(
+        exact.replace("AS current_setting", 'AS "current_setting"')
+    ) is True
+    assert _identity_policy_expression_is_exact(
+        exact.replace("app.auth_user_id", "app.other_user_id")
+    ) is False
+    assert _identity_policy_expression_is_exact(
+        exact.replace("auth_user_id =", "auth_user_id =").replace("::uuid", "::text")
+    ) is False
+    assert _identity_policy_expression_is_exact(exact[:-1] + " OR true)") is False
+
+    policy = {
+        "policyname": "customer_paper_identity_owner",
+        "permissive": "PERMISSIVE",
+        "cmd": "ALL",
+        "qual": exact,
+        "with_check": exact,
+        "roles": ["atlas_customer_paper"],
+    }
+    assert _identity_policy_validation_error(policy, "atlas_customer_paper") is None
+    assert _identity_policy_validation_error(
+        {**policy, "roles": ["atlas_customer_paper", "PUBLIC"]},
+        "atlas_customer_paper",
+    ) == "ROLE"
+
+
+def test_paper_identity_create_is_auth_scoped_and_idempotent(monkeypatch):
+    auth_user_id = "8e9c7e76-f8b6-4caa-96c4-0e451f4e2fb7"
+    expected_customer_id = 8100000000000000000
+
+    class Result:
+        def __init__(self, row=None, scalar=None):
+            self.row = row
+            self.scalar = scalar
+
+        def first(self):
+            return self.row
+
+        def scalar_one_or_none(self):
+            return self.scalar
+
+    class Connection:
+        def __init__(self, *, created):
+            self.created = created
+            self.settings = []
+            self.statements = []
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return False
+
+        async def execute(self, statement, params=None):
+            query = str(statement)
+            params = params or {}
+            self.statements.append((query, params))
+            if "set_config('app.auth_user_id'" in query:
+                self.settings.append(params["auth_user_id"])
+                return Result()
+            if "INSERT INTO customer_paper.identities" in query:
+                return Result(row=(expected_customer_id,) if self.created else None)
+            if "SELECT customer_id" in query:
+                return Result(scalar=expected_customer_id)
+            raise AssertionError(f"Unexpected identity query: {query}")
+
+    class Engine:
+        def __init__(self, *, created):
+            self.connection = Connection(created=created)
+            self.disposed = False
+
+        def begin(self):
+            return self.connection
+
+        async def dispose(self):
+            self.disposed = True
+
+    async def readiness():
+        return {"status": "PASS"}
+
+    monkeypatch.setattr(paper_ledger, "_assert_customer_paper_ready", readiness)
+
+    created_engine = Engine(created=True)
+    monkeypatch.setattr(paper_ledger, "_paper_engine", lambda: created_engine)
+    created = asyncio.run(
+        paper_ledger.get_or_create_customer_paper_identity(auth_user_id=auth_user_id)
+    )
+    assert created == {"customer_id": expected_customer_id, "created": True}
+    assert created_engine.connection.settings == [auth_user_id]
+    assert created_engine.disposed is True
+
+    existing_engine = Engine(created=False)
+    monkeypatch.setattr(paper_ledger, "_paper_engine", lambda: existing_engine)
+    existing = asyncio.run(
+        paper_ledger.get_or_create_customer_paper_identity(auth_user_id=auth_user_id)
+    )
+    assert existing == {"customer_id": expected_customer_id, "created": False}
+    assert existing_engine.connection.settings == [auth_user_id]
+    assert existing_engine.disposed is True
+
+
+def test_paper_identity_lookup_is_read_only_and_requires_a_valid_auth_uuid(monkeypatch):
+    auth_user_id = "8e9c7e76-f8b6-4caa-96c4-0e451f4e2fb7"
+    expected_customer_id = 8100000000000000001
+
+    class Result:
+        def scalar_one_or_none(self):
+            return expected_customer_id
+
+    class Connection:
+        def __init__(self):
+            self.settings = []
+            self.queries = []
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return False
+
+        async def execute(self, statement, params=None):
+            query = str(statement)
+            params = params or {}
+            self.queries.append(query)
+            if "set_config('app.auth_user_id'" in query:
+                self.settings.append(params["auth_user_id"])
+                return Result()
+            if "SELECT customer_id" in query:
+                return Result()
+            raise AssertionError("Read-only identity lookup attempted a write")
+
+    class Engine:
+        def __init__(self):
+            self.connection = Connection()
+            self.disposed = False
+
+        def begin(self):
+            return self.connection
+
+        async def dispose(self):
+            self.disposed = True
+
+    async def readiness():
+        return {"status": "PASS"}
+
+    monkeypatch.setattr(paper_ledger, "_assert_customer_paper_ready", readiness)
+    engine = Engine()
+    monkeypatch.setattr(paper_ledger, "_paper_engine", lambda: engine)
+
+    customer_id = asyncio.run(
+        paper_ledger.get_customer_paper_identity(auth_user_id=auth_user_id)
+    )
+    assert customer_id == expected_customer_id
+    assert engine.connection.settings == [auth_user_id]
+    assert not any("INSERT" in query.upper() for query in engine.connection.queries)
+    assert engine.disposed is True
+
+    with pytest.raises(ValueError):
+        asyncio.run(paper_ledger.get_customer_paper_identity(auth_user_id="legacy-not-a-uuid"))
+
 
 @pytest.mark.postgres
 @pytest.mark.skipif(
