@@ -1061,10 +1061,13 @@ def test_customer_paper_trigger_functions_pin_search_path_and_account_key_is_not
     assert constraint_drop in sql
     assert sql.index(constraint_drop) < sql.index(index_create)
 
-    # The tenant GUC is statement-constant. The scalar subquery prevents a
-    # per-row current_setting() evaluation without changing fail-closed NULL behavior.
-    assert "USING (customer_id = (SELECT NULLIF(current_setting(" in sql
-    assert "WITH CHECK (customer_id = (SELECT NULLIF(current_setting(" in sql
+    # The tenant GUC is statement-constant. The operator script builds the
+    # policy with format() so it can bind the explicit runtime role and table name.
+    # Verify the generated policy is still the exact scalar-subquery predicate.
+    assert "CREATE POLICY customer_paper_tenant ON customer_paper.%I FOR ALL TO %I" in sql
+    assert "USING (customer_id = (NULLIF((SELECT current_setting(''app.customer_id''::text, true)" in sql
+    assert "WITH CHECK (customer_id = (NULLIF((SELECT current_setting(''app.customer_id''::text, true)" in sql
+    assert "auth_user_id''::text, true)" in sql
 
     # Each child-side composite foreign key has a leading-column index.
     for index_name in (
