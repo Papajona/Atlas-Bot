@@ -874,7 +874,7 @@ def test_provisioner_privilege_query_detects_real_unsafe_table_grants():
             )
             await connection.execute(f'CREATE SCHEMA "{schema_name}" AUTHORIZATION CURRENT_USER')
             await connection.execute(f'REVOKE ALL ON SCHEMA "{schema_name}" FROM PUBLIC')
-            await connection.execute(f'REVOKE ALL ON SCHEMA public FROM PUBLIC')
+            await connection.execute('REVOKE ALL ON SCHEMA public FROM PUBLIC')
             await connection.execute(f'GRANT USAGE ON SCHEMA "{schema_name}" TO "{role_name}"')
 
             for table in tenant_tables:
