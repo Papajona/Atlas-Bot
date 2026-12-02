@@ -892,6 +892,36 @@ async def _assert_customer_paper_ready() -> dict[str, Any]:
     return result
 
 
+async def get_customer_paper_identity(*, auth_user_id: str) -> int | None:
+    """Read only the current Auth user's numeric paper tenant mapping."""
+    try:
+        normalized_user_id = str(uuid.UUID(str(auth_user_id or "").strip()))
+    except (ValueError, TypeError, AttributeError) as exc:
+        raise ValueError("A valid Supabase Auth UUID is required for paper identity") from exc
+
+    await _assert_customer_paper_ready()
+    engine = _paper_engine()
+    try:
+        async with engine.begin() as conn:
+            await conn.execute(
+                text("SELECT set_config('app.auth_user_id', :auth_user_id, true)"),
+                {"auth_user_id": normalized_user_id},
+            )
+            customer_id = (await conn.execute(
+                text(
+                    """
+                    SELECT customer_id
+                    FROM customer_paper.identities
+                    WHERE auth_user_id = CAST(:auth_user_id AS uuid)
+                    """
+                ),
+                {"auth_user_id": normalized_user_id},
+            )).scalar_one_or_none()
+            return int(customer_id) if customer_id is not None else None
+    finally:
+        await engine.dispose()
+
+
 async def get_or_create_customer_paper_identity(*, auth_user_id: str) -> dict[str, Any]:
     """Resolve a verified Supabase UUID to an isolated paper-only numeric tenant.
 
