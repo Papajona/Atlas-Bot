@@ -1392,6 +1392,19 @@ def test_primary_reader_preflight_distinguishes_database_outage(monkeypatch):
     }
 
 
+def test_primary_reader_preflight_does_not_call_query_failures_outages(monkeypatch):
+    class BrokenQueryEngine:
+        def connect(self):
+            raise SQLAlchemyError("secret permission/query diagnostic")
+
+    monkeypatch.setattr(paper_staging, "engine", BrokenQueryEngine())
+    result = asyncio.run(paper_staging._primary_reader_preflight())
+    assert result == {
+        "status": "BLOCKED",
+        "reason": "PRIMARY_READ_ONLY_IDENTITY_QUERY_FAILED",
+    }
+
+
 def test_paper_staging_ledger_invariant_is_not_reported_as_temporary_outage():
     response = asyncio.run(
         paper_staging._paper_ledger_invariant_handler(
