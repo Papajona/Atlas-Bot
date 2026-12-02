@@ -5,17 +5,23 @@ DO $atlas_paper_identity_range$
 DECLARE
     existing_max bigint;
 BEGIN
-    SELECT COALESCE(MAX(customer_id), 0)
-      INTO existing_max
-      FROM customer_paper.accounts;
-    IF existing_max >= 8100000000000000000 THEN
-        RAISE EXCEPTION
-            'paper identity ID range is not above existing customer IDs; refusing to create identity mapping table';
+    -- The operator schema provisioner may create this table before Supabase
+    -- migrations are applied. In that case its allocated IDs are expected and
+    -- the creation-time collision guard must not reject the already provisioned
+    -- mapping table on a subsequent migration run.
+    IF to_regclass('customer_paper.identities') IS NULL THEN
+        SELECT COALESCE(MAX(customer_id), 0)
+          INTO existing_max
+          FROM customer_paper.accounts;
+        IF existing_max >= 8100000000000000000 THEN
+            RAISE EXCEPTION
+                'paper identity ID range is not above existing customer IDs; refusing to create identity mapping table';
+        END IF;
     END IF;
 END
 $atlas_paper_identity_range$;
 
-CREATE TABLE customer_paper.identities (
+CREATE TABLE IF NOT EXISTS customer_paper.identities (
     customer_id bigint GENERATED ALWAYS AS IDENTITY
         (START WITH 8100000000000000000 INCREMENT BY 1) PRIMARY KEY,
     auth_user_id uuid NOT NULL UNIQUE,
