@@ -982,8 +982,9 @@ def test_provision_verifier_allows_updates_only_on_workspace_preferences():
     assert "THEN has_table_privilege(\'atlas_customer_paper\',c.oid,\'MAINTAIN\')" in provisioner
     assert VERIFY_SQL.count("THEN has_table_privilege('atlas_customer_paper',c.oid,'MAINTAIN')") == 2
     public_check_start = VERIFY_SQL.index("n.nspname='public'")
-    public_check_end = VERIFY_SQL.index("))::text ||", public_check_start)
+    public_check_end = VERIFY_SQL.index(")::text ||", public_check_start)
     assert "MAINTAIN" in VERIFY_SQL[public_check_start:public_check_end]
+    assert "CASE\\n           WHEN c.relkind='S'\\n           THEN has_sequence_privilege(" in VERIFY_SQL
     forbidden = ("UPDATE", "DELETE", "TRUNCATE", "REFERENCES", "TRIGGER", "MAINTAIN")
     for privilege in forbidden:
         assert (
