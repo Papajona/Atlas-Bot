@@ -16,10 +16,36 @@ import uuid
 from typing import Any
 from urllib.parse import urlsplit
 from sqlalchemy import text
+from sqlalchemy.exc import DBAPIError, InterfaceError, OperationalError, TimeoutError as SQLAlchemyTimeoutError, SQLAlchemyError
 from sqlalchemy.engine import URL, make_url
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from .config import settings
+
+
+_TRANSIENT_DATABASE_SQLSTATES = frozenset({
+    "08000", "08001", "08003", "08004", "08006", "08007", "08P01",
+    "57P01", "57P02", "57P03", "53300", "53400",
+})
+
+
+def is_transient_database_error(exc: BaseException) -> bool:
+    """Identify connection/dependency failures without disguising SQL or ledger defects."""
+    if isinstance(exc, SQLAlchemyTimeoutError):
+        return True
+    if not isinstance(exc, DBAPIError):
+        return False
+    if bool(getattr(exc, "connection_invalidated", False)):
+        return True
+    original = getattr(exc, "orig", None)
+    sqlstate = (
+        getattr(original, "sqlstate", None)
+        or getattr(original, "pgcode", None)
+    )
+    if sqlstate:
+        return str(sqlstate).upper() in _TRANSIENT_DATABASE_SQLSTATES
+    # Some DB drivers omit SQLSTATE for socket and handshake failures.
+    return isinstance(exc, (OperationalError, InterfaceError))
 
 
 REAL_MONEY_TABLES = (
@@ -750,10 +776,19 @@ async def preflight_isolated_customer_paper_ledger(
                 "read_only_preflight": True,
                 "enables_customer_paper_trading": False,
             }
+    except SQLAlchemyError as exc:
+        reason = (
+            "PAPER_DATABASE_UNAVAILABLE"
+            if is_transient_database_error(exc)
+            else "PAPER_DATABASE_PREFLIGHT_QUERY_FAILED"
+        )
+        return {"status": "BLOCKED", "reason": reason, "detail": type(exc).__name__}
     except Exception as exc:
-        # Connectivity/auth failures are never accepted as proof of isolation.
-        return {"status": "BLOCKED", "reason": "PAPER_DATABASE_PREFLIGHT_ERROR",
-                "detail": type(exc).__name__}
+        return {
+            "status": "BLOCKED",
+            "reason": "PAPER_DATABASE_PREFLIGHT_INTERNAL_ERROR",
+            "detail": type(exc).__name__,
+        }
     finally:
         await engine.dispose()
 
@@ -893,10 +928,18 @@ def _paper_engine():
 async def _assert_customer_paper_ready() -> dict[str, Any]:
     result = await preflight_isolated_customer_paper_ledger(require_enabled=True)
     if result.get("status") != "PASS":
-        raise CustomerPaperLedgerUnavailable(
-            f"customer paper ledger blocked: {result.get('reason', 'UNKNOWN')} "
+        reason = str(result.get("reason") or "UNKNOWN")
+        message = (
+            f"customer paper ledger blocked: {reason} "
             f"{result.get('detail', '')}".strip()
         )
+        if reason in {
+            "CUSTOMER_PAPER_LEDGER_FEATURE_DISABLED",
+            "CUSTOMER_PAPER_DATABASE_URL_MISSING",
+            "PAPER_DATABASE_UNAVAILABLE",
+        }:
+            raise CustomerPaperLedgerUnavailable(message)
+        raise CustomerPaperLedgerInvariantError(message)
     return result
 
 
