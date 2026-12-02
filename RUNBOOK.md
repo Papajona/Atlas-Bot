@@ -35,7 +35,7 @@ This mode is opt-in and disabled by default. Configure `CUSTOMER_PAPER_SHARED_DA
    \\q
    ```
 
-   Save the newly chosen `atlas_paper_reader` password in the approved password manager; the later staging bootstrap asks for it silently. The reader role is `LOGIN NOINHERIT BYPASSRLS NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION`, has only SELECT on `public.customer_profiles` and `public.app_state`, and has a read-only default transaction setting. If the role already exists, do not rerun the creation script—inspect it first.
+   Save the newly chosen `atlas_paper_reader` password in the approved password manager; the later staging bootstrap asks for it silently. The reader role is `LOGIN NOINHERIT BYPASSRLS NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION`, has only SELECT on `public.app_state`; access to `public.customer_profiles` is deliberately not granted, and has a read-only default transaction setting. If the role already exists, do not rerun the creation script—inspect it first.
 3. Provision `atlas_customer_paper` only if it does not already exist, using the reviewed helper:
 
    ```bash
