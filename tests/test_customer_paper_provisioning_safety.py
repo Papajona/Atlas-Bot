@@ -751,6 +751,143 @@ def test_provision_verifier_fails_closed_on_unsafe_privilege_observations():
     assert not all(real_money_checks.values())
 
 
+
+@pytest.mark.postgres
+@pytest.mark.skipif(
+    not os.getenv("ATLAS_POSTGRES_URL"),
+    reason="requires the disposable PostgreSQL database provisioned by the mandatory CI gate",
+)
+def test_provisioner_privilege_query_detects_real_unsafe_table_grants():
+    """Execute the real VERIFY_SQL, then prove a bad effective grant makes it fail."""
+    import uuid
+    import asyncpg
+
+    from scripts.provision_customer_paper_schema import VERIFY_SQL
+
+    dsn = os.environ["ATLAS_POSTGRES_URL"].replace(
+        "postgresql+asyncpg://", "postgresql://", 1
+    )
+    suffix = uuid.uuid4().hex[:12]
+    schema_name = f"atlas_qodo_paper_{suffix}"
+    role_name = f"atlas_qodo_role_{suffix}"
+    tenant_tables = (
+        "accounts", "journals", "journal_lines", "orders", "fills",
+        "order_events", "position_events", "equity_snapshots",
+        "workspace_preferences",
+    )
+    global_tables = ("market_bar_budgets", "market_bar_allocations")
+    all_tables = (*tenant_tables, "identities", *global_tables)
+    sequence_names = (
+        "accounts_id_seq", "journal_lines_id_seq", "order_events_id_seq",
+        "position_events_id_seq", "equity_snapshots_id_seq",
+        "identities_customer_id_seq",
+    )
+
+    async def run():
+        connection = await asyncpg.connect(dsn)
+        transaction = connection.transaction()
+        await transaction.start()
+        try:
+            # All catalog objects are transaction-local in effect: rollback removes
+            # the test role/schema and restores the PUBLIC schema ACL afterwards.
+            await connection.execute(
+                f'CREATE ROLE "{role_name}" LOGIN NOINHERIT NOBYPASSRLS '
+                "NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION"
+            )
+            await connection.execute(f'CREATE SCHEMA "{schema_name}" AUTHORIZATION CURRENT_USER')
+            await connection.execute(f'REVOKE ALL ON SCHEMA "{schema_name}" FROM PUBLIC')
+            await connection.execute(f'REVOKE ALL ON SCHEMA public FROM PUBLIC')
+            await connection.execute(f'GRANT USAGE ON SCHEMA "{schema_name}" TO "{role_name}"')
+
+            for table in tenant_tables:
+                await connection.execute(
+                    f'CREATE TABLE "{schema_name}"."{table}" (customer_id bigint)'
+                )
+            await connection.execute(
+                f'CREATE TABLE "{schema_name}".identities (auth_user_id uuid)'
+            )
+            for table in global_tables:
+                await connection.execute(
+                    f'CREATE TABLE "{schema_name}"."{table}" (id bigint)'
+                )
+            for sequence in sequence_names:
+                await connection.execute(
+                    f'CREATE SEQUENCE "{schema_name}"."{sequence}"'
+                )
+
+            for table in all_tables:
+                await connection.execute(
+                    f'ALTER TABLE "{schema_name}"."{table}" '
+                    "ENABLE ROW LEVEL SECURITY"
+                )
+                await connection.execute(
+                    f'ALTER TABLE "{schema_name}"."{table}" '
+                    "FORCE ROW LEVEL SECURITY"
+                )
+
+            for table in tenant_tables:
+                predicate = (
+                    "(NULLIF(current_setting('app.customer_id', true), '')::bigint) "
+                    "IS NOT NULL AND customer_id = "
+                    "(NULLIF(current_setting('app.customer_id', true), '')::bigint)"
+                )
+                await connection.execute(
+                    f'CREATE POLICY customer_paper_tenant ON "{schema_name}"."{table}" '
+                    f'FOR ALL TO "{role_name}" USING ({predicate}) WITH CHECK ({predicate})'
+                )
+            identity_predicate = (
+                "auth_user_id = "
+                "(NULLIF(current_setting('app.auth_user_id', true), '')::uuid)"
+            )
+            await connection.execute(
+                f'CREATE POLICY customer_paper_identity_owner ON "{schema_name}".identities '
+                f'FOR ALL TO "{role_name}" USING ({identity_predicate}) '
+                f'WITH CHECK ({identity_predicate})'
+            )
+            for table in global_tables:
+                await connection.execute(
+                    f'CREATE POLICY customer_paper_bar_budget_backend '
+                    f'ON "{schema_name}"."{table}" FOR ALL TO "{role_name}" '
+                    "USING (true) WITH CHECK (true)"
+                )
+
+            await connection.execute(
+                f'GRANT SELECT, INSERT ON ALL TABLES IN SCHEMA "{schema_name}" TO "{role_name}"'
+            )
+            await connection.execute(
+                f'GRANT UPDATE ON "{schema_name}".workspace_preferences TO "{role_name}"'
+            )
+            await connection.execute(
+                f'GRANT USAGE ON ALL SEQUENCES IN SCHEMA "{schema_name}" TO "{role_name}"'
+            )
+
+            # Retarget only the schema and role identifiers in the production SQL.
+            query = (
+                VERIFY_SQL
+                .replace("'customer_paper'", f"'{schema_name}'")
+                .replace("customer_paper.", f"{schema_name}.")
+                .replace("atlas_customer_paper", role_name)
+            )
+            safe_observation = (await connection.fetchval(query)).split("|")
+            assert len(safe_observation) == 14
+            assert safe_observation[-1].strip().lower() in {"t", "true"}
+
+            # This is a real PostgreSQL ACL change, not a mocked result or a source
+            # assertion. The same verifier must reject the missing SELECT grant.
+            await connection.execute(
+                f'REVOKE SELECT ON "{schema_name}".accounts FROM "{role_name}"'
+            )
+            unsafe_observation = (await connection.fetchval(query)).split("|")
+            assert len(unsafe_observation) == 14
+            assert unsafe_observation[-1].strip().lower() in {"f", "false"}
+        finally:
+            await transaction.rollback()
+            await connection.close()
+
+    asyncio.run(run())
+
+
+
 def test_provision_verifier_rejects_incomplete_privilege_observations():
     from scripts.provision_customer_paper_schema import _schema_verification_checks
 
