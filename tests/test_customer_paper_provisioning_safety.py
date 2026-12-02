@@ -414,8 +414,14 @@ def test_provision_verifier_matches_all_twelve_current_schema_tables_and_policy_
     assert "current_setting(''app.auth_user_id''::text, true) AS current_setting" in schema
     assert "START WITH 8100000000000000000" in schema
     assert "DO $atlas_paper_identity_range$" in schema
-    assert "MAX(customer_id)" in schema
-    assert "existing_max >= 8100000000000000000" in schema
+    identity_range_guard = schema.split("DO $atlas_paper_identity_range$", 1)[1].split(
+        "$atlas_paper_identity_range$;", 1
+    )[0]
+    assert "IF to_regclass('customer_paper.identities') IS NULL THEN" in identity_range_guard
+    assert identity_range_guard.index("to_regclass('customer_paper.identities')") < (
+        identity_range_guard.index("MAX(customer_id)")
+    )
+    assert "existing_max >= 8100000000000000000" in identity_range_guard
 
     assert "'market_bar_budgets','market_bar_allocations'" in VERIFY_SQL
     assert "policyname='customer_paper_tenant'" in VERIFY_SQL
