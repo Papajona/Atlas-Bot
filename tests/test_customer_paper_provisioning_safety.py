@@ -406,6 +406,9 @@ def test_provision_verifier_matches_all_eleven_current_schema_tables_and_policy_
         assert f"ALTER TABLE customer_paper.{table} FORCE ROW LEVEL SECURITY" in schema
     assert "CREATE POLICY customer_paper_tenant" in schema
     assert "CREATE POLICY customer_paper_bar_budget_backend" in schema
+    # Keep tenant GUC lookup in the same initplan form as the existing live schema.
+    assert "current_setting(''app.customer_id''::text, true) AS current_setting" in schema
+    assert "NULLIF((SELECT current_setting" in schema
 
     assert "'market_bar_budgets','market_bar_allocations'" in VERIFY_SQL
     assert "policyname='customer_paper_tenant'" in VERIFY_SQL
