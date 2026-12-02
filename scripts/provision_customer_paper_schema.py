@@ -68,6 +68,17 @@ def _role_login_verified(readback: str) -> bool:
     return str(readback or "").strip().lower() in {"t", "true"}
 
 
+def _role_public_acl_repair_sql() -> str:
+    """Remove stale public-schema grants without rotating the active role credential."""
+    return """BEGIN;
+REVOKE ALL PRIVILEGES ON SCHEMA public FROM atlas_customer_paper;
+REVOKE ALL PRIVILEGES ON ALL TABLES IN SCHEMA public FROM atlas_customer_paper;
+REVOKE ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA public FROM atlas_customer_paper;
+REVOKE ALL PRIVILEGES ON ALL FUNCTIONS IN SCHEMA public FROM atlas_customer_paper;
+COMMIT;
+"""
+
+
 # CREATE ROLE authority does not automatically confer authority to grant CONNECT.
 # Accept database ownership/superuser authority or an explicit CONNECT grant option.
 ROLE_GRANT_AUTHORITY_SQL = """
@@ -393,11 +404,35 @@ def main() -> int:
             if role_exists:
                 if paper_role_ok.strip().lower() not in {"true", "t"}:
                     raise RuntimeError("Refusing login provisioning: existing atlas_customer_paper role has unsafe attributes or memberships")
-                already_login = _psql(env, "-c", ROLE_LOGIN_SQL).strip().lower() in {"t", "true"}
+                already_login = _role_login_verified(_psql(env, "-c", ROLE_LOGIN_SQL))
                 if already_login:
-                    raise RuntimeError(
-                        "atlas_customer_paper already has LOGIN; refusing to rotate its password or replace its protected connection URI"
-                    )
+                    if can_manage_roles.strip().lower() not in {"true", "t"}:
+                        raise RuntimeError("Refusing ACL repair: current database role lacks CREATEROLE/SUPERUSER authority")
+                    # Repair an activated role in place. Preserve its current password and
+                    # Secret Manager URL; only remove stale direct grants in public schema.
+                    with tempfile.NamedTemporaryFile(
+                        mode="w", encoding="utf-8", prefix="atlas-paper-acl-", suffix=".sql",
+                        dir=temporary, delete=False,
+                    ) as repair_file:
+                        repair_file.write(_role_public_acl_repair_sql())
+                        repair_file.flush()
+                        os.fchmod(repair_file.fileno(), 0o600)
+                        repair_path = Path(repair_file.name)
+                    try:
+                        _psql(env, "-f", str(repair_path))
+                    finally:
+                        repair_path.unlink(missing_ok=True)
+                    repaired_identity = _psql(env, "-c", IDENTITY_SQL).split("|")
+                    login_verified = _role_login_verified(_psql(env, "-c", ROLE_LOGIN_SQL))
+                    if (
+                        len(repaired_identity) != 7
+                        or repaired_identity[5].strip().lower() not in {"true", "t"}
+                        or not login_verified
+                    ):
+                        raise RuntimeError("Existing paper role ACL repair did not pass safe-attribute and LOGIN read-back verification; keep paper trading disabled")
+                    print("PASS: existing paper role retains LOGIN and its password; stale public-schema grants were revoked and verified.")
+                    print("No connection URI was written or rotated. Existing Secret Manager credentials remain unchanged.")
+                    return 0
             if can_manage_roles.strip().lower() not in {"true", "t"}:
                 raise RuntimeError("Refusing role provisioning: current database role lacks CREATEROLE/SUPERUSER authority")
             grant_authority = _psql(env, "-c", ROLE_GRANT_AUTHORITY_SQL).strip().lower()
