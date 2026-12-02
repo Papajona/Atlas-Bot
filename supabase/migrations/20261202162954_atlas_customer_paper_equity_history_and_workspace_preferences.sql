@@ -293,9 +293,21 @@ BEGIN
     -- once the identity table exists, its allocated IDs may legitimately have
     -- paper accounts above this boundary on a later idempotent provision run.
     IF to_regclass('customer_paper.identities') IS NULL THEN
-        SELECT COALESCE(MAX(customer_id), 0)
-          INTO existing_max
-          FROM customer_paper.accounts;
+        -- Every customer-owned table must participate in collision detection.
+        -- Orders are intentionally checked independently of accounts: legacy or
+        -- partially repaired tenants may still have order rows without an account row.
+        SELECT GREATEST(
+            COALESCE((SELECT MAX(customer_id) FROM customer_paper.accounts), 0),
+            COALESCE((SELECT MAX(customer_id) FROM customer_paper.journals), 0),
+            COALESCE((SELECT MAX(customer_id) FROM customer_paper.journal_lines), 0),
+            COALESCE((SELECT MAX(customer_id) FROM customer_paper.orders), 0),
+            COALESCE((SELECT MAX(customer_id) FROM customer_paper.fills), 0),
+            COALESCE((SELECT MAX(customer_id) FROM customer_paper.order_events), 0),
+            COALESCE((SELECT MAX(customer_id) FROM customer_paper.position_events), 0),
+            COALESCE((SELECT MAX(customer_id) FROM customer_paper.equity_snapshots), 0),
+            COALESCE((SELECT MAX(customer_id) FROM customer_paper.workspace_preferences), 0)
+        )
+          INTO existing_max;
         IF existing_max >= 8100000000000000000 THEN
             RAISE EXCEPTION
                 'paper identity ID range is not above existing customer IDs; refusing to create identity mapping table';
