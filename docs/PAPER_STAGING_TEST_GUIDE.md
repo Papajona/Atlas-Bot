@@ -14,7 +14,7 @@ The browser console is served at / by app.paper_staging:app. It is included in P
 2. Create a synthetic test account with an email address you control, then complete any Supabase Auth email confirmation.
 3. Sign in and enroll a TOTP authenticator (Google Authenticator or another compatible TOTP application).
 4. Verify the six-digit code. The console must not show the customer workspace before the server confirms AAL2.
-5. If the profile-provisioning endpoint returns a legacy identity-review conflict, stop. Use an already-approved synthetic staging tenant or complete the separate manual identity-review process. Do not relax the profile or MFA gate.
+5. Profile provisioning assigns the Auth UUID a new numeric tenant ID in the isolated `customer_paper.identities` registry. It does not create, match, or modify a row in `public.customer_profiles`. Stop if Auth email confirmation, verified TOTP/AAL2, or the paper-ledger preflight fails; never map a synthetic tester to a legacy public customer row.
 
 ## Paper workflow
 
@@ -51,6 +51,6 @@ A release-signing job is not run for ordinary pull-request builds. The CI-genera
 
 ## Stop conditions
 
-Stop testing and record the request ID if any of the following occurs: the paper preflight returns BLOCKED, the account is not AAL2, the identity-review gate rejects provisioning, the market-data provenance check fails, a paper journal does not balance, a tenant can read another tenant's rows, or any response suggests a live broker/exchange or real-money write occurred.
+Stop testing and record the request ID if any of the following occurs: the paper preflight returns BLOCKED, Auth email confirmation or verified TOTP/AAL2 fails, paper identity provisioning fails, the market-data provenance check fails, a paper journal does not balance, a tenant can read another tenant's rows, a paper identity can read another Auth user's mapping, public customer profiles are changed by staging, or any response suggests a live broker/exchange or real-money write occurred.
 
 Never bypass a gate to make the console appear ready. The main-only staging deploy, identity preflight, customer-paper acceptance drill, and production release gates remain separate controls.
