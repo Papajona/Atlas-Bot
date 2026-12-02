@@ -19,6 +19,7 @@ from typing import Any, Awaitable, Callable, Literal
 
 from fastapi import APIRouter, Header, HTTPException
 from pydantic import BaseModel, Field, model_validator
+from sqlalchemy.exc import SQLAlchemyError
 
 from .config import settings
 from .execution_costs import market_impact_bps
@@ -26,6 +27,8 @@ from .db import AppState, SessionLocal
 from .customer_paper_ledger import (
     CustomerPaperIdempotencyConflict,
     CustomerPaperLedgerBlocked,
+    CustomerPaperLedgerUnavailable,
+    CustomerPaperLedgerInvariantError,
     get_customer_paper_balances,
 )
 from .customer_paper_lifecycle import (
@@ -535,11 +538,17 @@ def _paper_feature_flags() -> None:
 def _handle_paper_error(exc: Exception) -> HTTPException:
     if isinstance(exc, (CustomerPaperOrderConflict, CustomerPaperIdempotencyConflict)):
         return HTTPException(409, str(exc))
+    if isinstance(exc, CustomerPaperLedgerUnavailable):
+        return HTTPException(503, "Customer paper ledger is temporarily unavailable")
+    if isinstance(exc, SQLAlchemyError):
+        return HTTPException(503, "Customer paper database is temporarily unavailable")
+    if isinstance(exc, CustomerPaperLedgerInvariantError):
+        return HTTPException(500, "Customer paper ledger consistency check failed")
     if isinstance(exc, CustomerPaperLedgerBlocked):
-        return HTTPException(503, str(exc))
+        return HTTPException(500, "Customer paper ledger operation failed its safety checks")
     if isinstance(exc, (ValueError, InvalidOperation)):
         return HTTPException(422, str(exc))
-    return HTTPException(503, "Customer paper ledger operation could not be completed")
+    return HTTPException(500, "Customer paper ledger operation failed")
 
 
 def build_customer_paper_router(
