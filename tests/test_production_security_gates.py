@@ -647,6 +647,7 @@ def test_paper_reader_provisioning_is_no_write_and_no_public_schema_create():
     assert "REVOKE ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA public FROM atlas_paper_reader" in sql
     assert "REVOKE ALL PRIVILEGES ON ALL FUNCTIONS IN SCHEMA public FROM atlas_paper_reader" in sql
     assert "has_table_privilege('atlas_paper_reader', 'public.customer_profiles', 'SELECT')" in sql
+    assert "has_any_column_privilege('atlas_paper_reader', 'public.customer_profiles', 'SELECT')" in sql
     assert "existing atlas_paper_reader has role memberships" in sql
     assert "ALTER ROLE atlas_paper_reader SET default_transaction_read_only = on" in sql
     assert "GRANT INSERT" not in sql
