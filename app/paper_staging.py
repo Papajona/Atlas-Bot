@@ -33,6 +33,7 @@ from .customer_paper_ledger import (
     CustomerPaperLedgerBlocked,
     CustomerPaperLedgerUnavailable,
     CustomerPaperLedgerInvariantError,
+    is_transient_database_error,
     get_customer_paper_balances,
     get_customer_paper_equity_history,
     get_customer_paper_identity,
@@ -245,10 +246,15 @@ async def _primary_reader_preflight() -> dict[str, Any]:
                            AND c.relowner = r.oid) AS owned_public_tables
                 FROM pg_roles r WHERE r.rolname=current_user
             """))).mappings().one()
-    except SQLAlchemyError:
-        return {"status": "BLOCKED", "reason": "PRIMARY_DATABASE_UNAVAILABLE"}
+    except SQLAlchemyError as exc:
+        reason = (
+            "PRIMARY_DATABASE_UNAVAILABLE"
+            if is_transient_database_error(exc)
+            else "PRIMARY_READ_ONLY_IDENTITY_QUERY_FAILED"
+        )
+        return {"status": "BLOCKED", "reason": reason}
     except Exception:
-        return {"status": "BLOCKED", "reason": "PRIMARY_READ_ONLY_IDENTITY_UNAVAILABLE"}
+        return {"status": "BLOCKED", "reason": "PRIMARY_READ_ONLY_IDENTITY_PREFLIGHT_FAILED"}
 
     observed_role = str(row["current_user"] or "")
     if (
@@ -334,9 +340,7 @@ async def get_existing_customer(
 
     try:
         customer_id = await get_customer_paper_identity(auth_user_id=auth_user_id)
-    except (CustomerPaperLedgerUnavailable, SQLAlchemyError) as exc:
-        # Only an explicit ledger-unavailable signal or database transport error is
-        # temporary. Invariant failures are allowed to surface as server errors.
+    except CustomerPaperLedgerUnavailable as exc:
         raise HTTPException(
             503, "Customer paper identity service is temporarily unavailable"
         ) from exc
@@ -420,12 +424,17 @@ async def _paper_ledger_blocked_handler(
 
 
 @app.exception_handler(SQLAlchemyError)
-async def _paper_database_unavailable_handler(
-    _request: Request, _exc: SQLAlchemyError
+async def _paper_database_error_handler(
+    _request: Request, exc: SQLAlchemyError
 ) -> JSONResponse:
+    if is_transient_database_error(exc):
+        return JSONResponse(
+            status_code=503,
+            content={"detail": "Staging database dependency is temporarily unavailable"},
+        )
     return JSONResponse(
-        status_code=503,
-        content={"detail": "Staging database dependency is temporarily unavailable"},
+        status_code=500,
+        content={"detail": "Staging database operation failed"},
     )
 
 
