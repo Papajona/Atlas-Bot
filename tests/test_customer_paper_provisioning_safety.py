@@ -18,7 +18,7 @@ from scripts.provision_customer_paper_schema import (
     _connection_env,
     _pgpass_escape,
     _role_login_verified,
-    _role_public_acl_repair_sql,
+    _role_acl_repair_sql,
     _role_setup_sql,
     _runtime_connection_uri,
 )
@@ -140,12 +140,18 @@ def test_role_setup_accepts_only_supabase_managed_control_plane_membership():
     assert _role_login_verified("true") is True
     assert _role_login_verified("f") is False
     assert _role_login_verified("") is False
-    repair_sql = _role_public_acl_repair_sql()
+    repair_sql = _role_acl_repair_sql()
     assert repair_sql.startswith("BEGIN;")
     assert repair_sql.endswith("COMMIT;\n")
     assert "ALTER ROLE atlas_customer_paper PASSWORD" not in repair_sql
     assert "CREATE ROLE atlas_customer_paper" not in repair_sql
     assert "REVOKE ALL PRIVILEGES ON ALL TABLES IN SCHEMA public FROM atlas_customer_paper;" in repair_sql
+    assert "REVOKE ALL PRIVILEGES ON ALL TABLES IN SCHEMA customer_paper FROM atlas_customer_paper;" in repair_sql
+    assert "REVOKE ALL PRIVILEGES (%s) ON TABLE %s FROM atlas_customer_paper" in repair_sql
+    assert "GRANT USAGE ON SCHEMA customer_paper TO atlas_customer_paper;" in repair_sql
+    assert "GRANT SELECT, INSERT ON customer_paper.identities TO atlas_customer_paper;" in repair_sql
+    assert "GRANT USAGE ON ALL SEQUENCES IN SCHEMA customer_paper TO atlas_customer_paper;" in repair_sql
+    assert "ALTER ROLE atlas_customer_paper PASSWORD" not in repair_sql
     assert ROLE_LOGIN_SQL in Path("scripts/provision_customer_paper_schema.py").read_text(
         encoding="utf-8"
     )
@@ -1158,7 +1164,7 @@ def test_operator_can_activate_only_a_safe_migration_created_no_login_role():
     assert "ROLE_LOGIN_SQL" in source
     assert "if paper_role_ok.strip().lower() not in" in source
     assert "if already_login:" in source
-    assert "_role_public_acl_repair_sql()" in source
+    assert "_role_acl_repair_sql()" in source
     assert "No connection URI was written or rotated." in source
     assert "preserve its current password" in source
     assert "_role_setup_sql(password, create_role=not role_exists)" in source
