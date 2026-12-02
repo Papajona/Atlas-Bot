@@ -1225,4 +1225,127 @@ def test_paper_identity_tenant_policy_requires_exact_auth_uuid_initplan():
     policy["roles"] = ["authenticated", "atlas_customer_paper"]
     assert "ROLE" in _identity_policy_validation_error(policy, "atlas_customer_paper")
 
+def test_primary_reader_preflight_accepts_nobypassrls_paper_reader(monkeypatch):
+    row = {
+        "current_database": "postgres",
+        "current_user": "atlas_paper_reader",
+        "session_user": "atlas_paper_reader",
+        "transaction_read_only": "on",
+        "rolcanlogin": True,
+        "rolsuper": False,
+        "rolcreaterole": False,
+        "rolcreatedb": False,
+        "rolreplication": False,
+        "rolbypassrls": False,
+        "rolinherit": False,
+        "memberships": 0,
+        "member_count": 0,
+        "public_usage": True,
+        "public_create": False,
+        "other_schema_privileges": 0,
+        "can_read_app_state": True,
+        "unexpected_public_table_privileges": 0,
+        "public_sequence_privileges": 0,
+        "callable_public_security_definers": 0,
+        "owned_public_tables": 0,
+    }
 
+    class FakeResult:
+        def mappings(self):
+            return self
+
+        def one(self):
+            return row
+
+    class FakeConnection:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return False
+
+        async def execute(self, *_args, **_kwargs):
+            return FakeResult()
+
+    class FakeEngine:
+        def connect(self):
+            return FakeConnection()
+
+    monkeypatch.setattr(paper_staging, "engine", FakeEngine())
+    result = asyncio.run(paper_staging._primary_reader_preflight())
+    assert result["status"] == "PASS"
+    assert result["primary_role"] == "atlas_paper_reader"
+
+
+def test_primary_reader_preflight_rejects_bypassrls_role(monkeypatch):
+    row = {
+        "current_database": "postgres",
+        "current_user": "atlas_paper_reader",
+        "session_user": "atlas_paper_reader",
+        "transaction_read_only": "on",
+        "rolcanlogin": True,
+        "rolsuper": False,
+        "rolcreaterole": False,
+        "rolcreatedb": False,
+        "rolreplication": False,
+        "rolbypassrls": True,
+        "rolinherit": False,
+        "memberships": 0,
+        "member_count": 0,
+        "public_usage": True,
+        "public_create": False,
+        "other_schema_privileges": 0,
+        "can_read_app_state": True,
+        "unexpected_public_table_privileges": 0,
+        "public_sequence_privileges": 0,
+        "callable_public_security_definers": 0,
+        "owned_public_tables": 0,
+    }
+
+    class FakeResult:
+        def mappings(self):
+            return self
+
+        def one(self):
+            return row
+
+    class FakeConnection:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return False
+
+        async def execute(self, *_args, **_kwargs):
+            return FakeResult()
+
+    class FakeEngine:
+        def connect(self):
+            return FakeConnection()
+
+    monkeypatch.setattr(paper_staging, "engine", FakeEngine())
+    result = asyncio.run(paper_staging._primary_reader_preflight())
+    assert result == {
+        "status": "BLOCKED",
+        "reason": "PRIMARY_DATABASE_ROLE_PRIVILEGES_UNSAFE",
+    }
+
+
+def test_existing_customer_maps_paper_ledger_outage_to_service_unavailable(monkeypatch):
+    auth_user_id = "1b9d6b8a-2d3e-4d72-9b85-a2f90a6ca333"
+
+    async def verified_claims(_authorization, *, require_aal2=True):
+        assert require_aal2 is True
+        return {"sub": auth_user_id, "aal": "aal2"}
+
+    async def unavailable_identity(*, auth_user_id):
+        raise paper_staging.CustomerPaperLedgerBlocked("database preflight unavailable")
+
+    monkeypatch.setattr(paper_staging, "customer_claims", verified_claims)
+    monkeypatch.setattr(paper_staging, "get_customer_paper_identity", unavailable_identity)
+
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(paper_staging.get_existing_customer("Bearer verified-token"))
+
+    assert exc.value.status_code == 503
+    assert "temporarily unavailable" in str(exc.value.detail)
