@@ -1266,9 +1266,8 @@ def test_identity_sequence_sync_executes_against_order_only_legacy_tenant(schema
             # Rewind an already-existing sequence to mimic a previously
             # provisioned schema whose identity sequence predates legacy orders.
             await connection.fetchval(
-                "SELECT setval($1::regclass, $2, false)",
-                sequence_regclass,
-                8100000000000000000,
+                f"SELECT setval('{sequence_regclass}'::regclass, "
+                "8100000000000000000, false)"
             )
 
             # Retarget only the schema identifier; execute the exact production
