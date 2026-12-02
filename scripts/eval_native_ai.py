@@ -20,7 +20,6 @@ from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
 CORPUS = ROOT / "tests" / "fixtures" / "native_ai_prompt_corpus.json"
-ALLOWED_TIMEFRAMES = {"5m", "15m", "30m", "1h", "4h", "1d"}
 ALLOWED_ASSETS = {"crypto", "forex", "commodity"}
 ALLOWED_DIRECTIONS = {"LONG", "SHORT", "BOTH", "AUTO"}
 ALLOWED_FAMILIES = {"TREND", "MOMENTUM", "BREAKOUT", "MEAN_REVERSION", "ENSEMBLE"}
@@ -86,12 +85,15 @@ def _validate_expected_labels(case_id: str, expected: dict[str, Any]) -> None:
             raise ValueError(f"Case {case_id} has an invalid symbol label.")
 
     if "timeframes" in expected:
+        # Keep benchmark labels aligned with the schema enforced by Native AI.
+        from app.strategy_ai import ALLOWED_TIMEFRAMES as supported_timeframes
+
         timeframes = expected["timeframes"]
         if (
             not isinstance(timeframes, list)
             or not 1 <= len(timeframes) <= 5
             or any(
-                not isinstance(item, str) or item not in ALLOWED_TIMEFRAMES
+                not isinstance(item, str) or item not in supported_timeframes
                 for item in timeframes
             )
             or len(set(timeframes)) != len(timeframes)
@@ -138,7 +140,7 @@ def _load_dataset(path: Path) -> tuple[list[dict[str, Any]], dict[str, Any], str
     fingerprint = hashlib.sha256(raw_bytes).hexdigest()
     try:
         payload = json.loads(raw_bytes.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+    except (UnicodeDecodeError, ValueError) as exc:
         raise ValueError(f"Dataset must be valid UTF-8 JSON: {exc}") from exc
 
     if isinstance(payload, list):
@@ -344,7 +346,11 @@ def _score_case(case: dict[str, Any], prediction: Any, *, check_contract: bool =
             else None if key == "symbol"
             else spec.get(key)
         )
-        passed = _close(actual, wanted) if isinstance(wanted, float) else actual == wanted
+        passed = (
+            _close(actual, wanted)
+            if isinstance(wanted, (int, float)) and not isinstance(wanted, bool)
+            else actual == wanted
+        )
         checks.append({"field": key, "passed": passed})
         if not passed:
             # Never include caller labels or model output: either can contain prompt text.
@@ -410,7 +416,7 @@ def _score_predictions(cases: list[dict[str, Any]], predictions: dict[str, Any],
 def _load_comparison(path: Path, fingerprint: str, cases: list[dict[str, Any]]) -> tuple[str, dict[str, Any]]:
     try:
         payload = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
+    except (OSError, ValueError) as exc:
         raise ValueError(f"Cannot read comparator results: {exc}") from exc
     if not isinstance(payload, dict) or payload.get("schema_version") != 1:
         raise ValueError("Comparator file must be a schema_version=1 object.")
