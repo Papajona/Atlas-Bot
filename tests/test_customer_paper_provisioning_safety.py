@@ -142,7 +142,7 @@ def test_role_setup_accepts_only_supabase_managed_control_plane_membership():
     assert _role_login_verified("") is False
     repair_sql = _role_public_acl_repair_sql()
     assert repair_sql.startswith("BEGIN;")
-    assert repair_sql.endswith("COMMIT;\\n")
+    assert repair_sql.endswith("COMMIT;\n")
     assert "ALTER ROLE atlas_customer_paper PASSWORD" not in repair_sql
     assert "CREATE ROLE atlas_customer_paper" not in repair_sql
     assert "REVOKE ALL PRIVILEGES ON ALL TABLES IN SCHEMA public FROM atlas_customer_paper;" in repair_sql
@@ -168,6 +168,8 @@ def test_paper_schema_migration_revokes_service_and_reader_access():
         assert restricted_role in migration
     assert "REVOKE ALL ON SCHEMA customer_paper FROM %I" in migration
     assert "REVOKE ALL ON ALL FUNCTIONS IN SCHEMA customer_paper FROM %I" in migration
+    assert "REVOKE ALL PRIVILEGES (%s) ON TABLE %s FROM %I" in migration
+    assert "REVOKE ALL ON ALL TABLES IN SCHEMA public FROM %I" in migration
 
 
 def test_runtime_customer_paper_uri_requires_tls_and_encodes_credentials():
