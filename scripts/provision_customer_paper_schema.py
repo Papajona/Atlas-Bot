@@ -88,18 +88,21 @@ SELECT
   (SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
    WHERE n.nspname='customer_paper' AND c.relkind IN ('r','p')
      AND c.relname IN ('accounts','journals','journal_lines','orders','fills','order_events',
-                       'position_events','equity_snapshots','workspace_preferences',
+                       'position_events','equity_snapshots','workspace_preferences','identities',
                        'market_bar_budgets','market_bar_allocations')) || '|' ||
   (SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
    WHERE n.nspname='customer_paper' AND c.relkind IN ('r','p')
      AND c.relname IN ('accounts','journals','journal_lines','orders','fills','order_events','position_events',
-                       'equity_snapshots','workspace_preferences')
+                       'equity_snapshots','workspace_preferences','identities')
      AND c.relrowsecurity AND c.relforcerowsecurity) || '|' ||
   (SELECT count(*) FROM pg_policies WHERE schemaname='customer_paper') || '|' ||
   (SELECT count(*) FROM pg_policies
    WHERE schemaname='customer_paper' AND policyname='customer_paper_tenant'
      AND tablename IN ('accounts','journals','journal_lines','orders','fills','order_events','position_events',
                      'equity_snapshots','workspace_preferences')) || '|' ||
+  (SELECT count(*) FROM pg_policies
+   WHERE schemaname='customer_paper' AND policyname='customer_paper_identity_owner'
+     AND tablename='identities') || '|' ||
   (SELECT count(*) FROM pg_policies
    WHERE schemaname='customer_paper' AND policyname='customer_paper_bar_budget_backend'
      AND tablename IN ('market_bar_budgets','market_bar_allocations')) || '|' ||
@@ -390,22 +393,24 @@ def main() -> int:
             "-f", str(SCHEMA_FILE),
         )
         verification = _psql(env, "-c", VERIFY_SQL).split("|")
-        if len(verification) != 13:
+        if len(verification) != 14:
             raise RuntimeError("Schema DDL ran, but post-DDL verification output was incomplete; keep feature disabled")
         (table_count, expected_table_count, forced_rls_count, policy_count, tenant_policy_count,
-         backend_policy_count, schema_usage, schema_create_denied, public_create_denied,
-         sequence_count, sequence_usage_count, real_tables_denied, paper_table_privileges_safe) = verification
+         identity_policy_count, backend_policy_count, schema_usage, schema_create_denied,
+         public_create_denied, sequence_count, sequence_usage_count, real_tables_denied,
+         paper_table_privileges_safe) = verification
         checks = {
-            "eleven_paper_tables_only": table_count == "11" and expected_table_count == "11",
-            "forced_rls_on_nine_customer_tables": forced_rls_count == "9",
-            "eleven_expected_policies": policy_count == "11",
+            "twelve_paper_tables_only": table_count == "12" and expected_table_count == "12",
+            "forced_rls_on_ten_customer_tables": forced_rls_count == "10",
+            "twelve_expected_policies": policy_count == "12",
             "tenant_policy_on_nine_customer_tables": tenant_policy_count == "9",
+            "auth_uuid_identity_policy": identity_policy_count == "1",
             "backend_policy_on_two_capacity_tables": backend_policy_count == "2",
             "paper_schema_usage": schema_usage.strip().lower() in {"true", "t"},
             "paper_schema_create_denied": schema_create_denied.strip().lower() in {"true", "t"},
             "public_schema_create_denied": public_create_denied.strip().lower() in {"true", "t"},
-            "five_identity_sequences_only": sequence_count == "5",
-            "all_identity_sequences_have_usage": sequence_usage_count == "5",
+            "six_identity_sequences_only": sequence_count == "6",
+            "all_identity_sequences_have_usage": sequence_usage_count == "6",
             "real_money_table_privileges_denied": real_tables_denied.strip().lower() in {"true", "t"},
             "paper_tables_allow_only_select_insert_and_preferences_update": paper_table_privileges_safe.strip().lower() in {"true", "t"},
         }
