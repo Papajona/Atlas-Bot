@@ -303,6 +303,21 @@ def _valid_customer_paper_backend_policies():
     ]
 
 
+def _valid_customer_paper_identity_policies():
+    predicate = (
+        "(auth_user_id = (NULLIF(( SELECT current_setting('app.auth_user_id'::text, true) "
+        "AS current_setting), ''::text))::uuid)"
+    )
+    return [{
+        "table": "identities",
+        "cmd": "ALL",
+        "permissive": "PERMISSIVE",
+        "roles": ["atlas_customer_paper"],
+        "qual": predicate,
+        "with_check": predicate,
+    }]
+
+
 def _valid_customer_paper_tenant_policies():
     predicate = (
         "(customer_id = (NULLIF(( SELECT current_setting('app.customer_id'::text, true) "
@@ -333,6 +348,8 @@ def test_restore_audit_requires_complete_customer_paper_schema_and_rls_policies(
     assert "'customer_paper_policy_count'" in QUERY
     assert "'customer_paper_tenant_policy_count'" in QUERY
     assert "'customer_paper_backend_policy_count'" in QUERY
+    assert "'customer_paper_identity_policies'" in QUERY
+    assert "'customer_paper_identity_policy_count'" in QUERY
     assert "member_role.rolname = 'postgres'" in QUERY
     assert "grantor_role.rolname = 'supabase_admin'" in QUERY
     assert "m.admin_option" in QUERY
@@ -343,19 +360,21 @@ def test_restore_audit_requires_complete_customer_paper_schema_and_rls_policies(
         "customer_paper_schema_present": True,
         "customer_paper_tables_missing": [],
         "customer_paper_tables_without_forced_rls": 0,
-        "customer_paper_policy_count": 11,
+        "customer_paper_policy_count": 12,
         "customer_paper_tenant_policy_count": 9,
         "customer_paper_backend_policy_count": 2,
         "customer_paper_tenant_policies": _valid_customer_paper_tenant_policies(),
         "customer_paper_backend_policies": _valid_customer_paper_backend_policies(),
+        "customer_paper_identity_policies": _valid_customer_paper_identity_policies(),
+        "customer_paper_identity_policy_count": 1,
         "customer_paper_wrong_policy_role_count": 0,
         "customer_paper_runtime_role_valid": True,
         "customer_paper_runtime_schema_usage": True,
         "customer_paper_runtime_schema_create": False,
         "customer_paper_runtime_public_schema_usage": False,
         "customer_paper_runtime_invalid_table_privileges": 0,
-        "customer_paper_runtime_sequences": 5,
-        "customer_paper_runtime_sequences_with_usage": 5,
+        "customer_paper_runtime_sequences": 6,
+        "customer_paper_runtime_sequences_with_usage": 6,
         "customer_paper_runtime_sequences_with_forbidden_privileges": 0,
         "customer_paper_runtime_public_financial_privileges": 0,
     }
@@ -369,7 +388,7 @@ def test_restore_audit_requires_complete_customer_paper_schema_and_rls_policies(
             "order_events", "position_events", "equity_snapshots", "workspace_preferences",
             "market_bar_budgets", "market_bar_allocations",
         ],
-        "customer_paper_tables_without_forced_rls": 11,
+        "customer_paper_tables_without_forced_rls": 12,
         "customer_paper_policy_count": 0,
         "customer_paper_tenant_policy_count": 0,
         "customer_paper_backend_policy_count": 0,
@@ -377,8 +396,8 @@ def test_restore_audit_requires_complete_customer_paper_schema_and_rls_policies(
     failures = customer_paper_schema_failures(missing_schema)
     assert "customer_paper schema is missing" in failures
     assert "required customer-paper table missing: accounts" in failures
-    assert "customer_paper_tables_without_forced_rls expected 0, observed 11" in failures
-    assert "customer_paper_policy_count expected 11, observed 0" in failures
+    assert "customer_paper_tables_without_forced_rls expected 0, observed 12" in failures
+    assert "customer_paper_policy_count expected 12, observed 0" in failures
     assert "customer_paper_tenant_policy_count expected 9, observed 0" in failures
     assert "customer_paper_backend_policy_count expected 2, observed 0" in failures
 
@@ -396,6 +415,8 @@ def test_restore_audit_rejects_malformed_customer_paper_catalog_observations():
         "customer_paper_backend_policy_count": 2,
         "customer_paper_tenant_policies": _valid_customer_paper_tenant_policies(),
         "customer_paper_backend_policies": _valid_customer_paper_backend_policies(),
+        "customer_paper_identity_policies": _valid_customer_paper_identity_policies(),
+        "customer_paper_identity_policy_count": 1,
     })
     assert "customer_paper_tables_missing was not reported as a JSON array" in failures
     assert any("customer_paper_tables_without_forced_rls must be a JSON integer" in item for item in failures)
@@ -415,13 +436,15 @@ def test_customer_paper_restore_audit_rejects_unsafe_runtime_role_and_acl():
         "customer_paper_backend_policy_count": 2,
         "customer_paper_tenant_policies": _valid_customer_paper_tenant_policies(),
         "customer_paper_backend_policies": _valid_customer_paper_backend_policies(),
+        "customer_paper_identity_policies": _valid_customer_paper_identity_policies(),
+        "customer_paper_identity_policy_count": 1,
         "customer_paper_wrong_policy_role_count": 0,
         "customer_paper_runtime_role_valid": True,
         "customer_paper_runtime_schema_usage": True,
         "customer_paper_runtime_schema_create": False,
         "customer_paper_runtime_public_schema_usage": False,
         "customer_paper_runtime_invalid_table_privileges": 0,
-        "customer_paper_runtime_sequences": 5,
+        "customer_paper_runtime_sequences": 6,
         "customer_paper_runtime_sequences_with_usage": 5,
         "customer_paper_runtime_sequences_with_forbidden_privileges": 0,
         "customer_paper_runtime_public_financial_privileges": 0,
@@ -457,6 +480,8 @@ def test_customer_paper_restore_audit_rejects_malformed_missing_table_names():
         "customer_paper_backend_policy_count": 2,
         "customer_paper_tenant_policies": _valid_customer_paper_tenant_policies(),
         "customer_paper_backend_policies": _valid_customer_paper_backend_policies(),
+        "customer_paper_identity_policies": _valid_customer_paper_identity_policies(),
+        "customer_paper_identity_policy_count": 1,
     })
     assert "customer_paper_tables_missing contains malformed table names" in failures
 
@@ -495,6 +520,8 @@ def test_customer_paper_restore_audit_handles_null_missing_table_observation():
         "customer_paper_tables_missing": None,
         "customer_paper_tenant_policies": _valid_customer_paper_tenant_policies(),
         "customer_paper_backend_policies": _valid_customer_paper_backend_policies(),
+        "customer_paper_identity_policies": _valid_customer_paper_identity_policies(),
+        "customer_paper_identity_policy_count": 1,
     }
     failures = customer_paper_schema_failures(observed)
     assert "customer_paper_tables_missing was not reported as a JSON array" in failures
@@ -522,6 +549,8 @@ def test_customer_paper_restore_audit_rejects_non_integer_counts(count_key, inva
         "customer_paper_tables_missing": [],
         "customer_paper_tenant_policies": _valid_customer_paper_tenant_policies(),
         "customer_paper_backend_policies": _valid_customer_paper_backend_policies(),
+        "customer_paper_identity_policies": _valid_customer_paper_identity_policies(),
+        "customer_paper_identity_policy_count": 1,
         "customer_paper_tables_without_forced_rls": 0,
         "customer_paper_policy_count": 11,
         "customer_paper_tenant_policy_count": 9,
@@ -661,6 +690,8 @@ def test_restore_audit_rejects_a_maintain_only_public_financial_grant():
         "customer_paper_backend_policy_count": 2,
         "customer_paper_tenant_policies": _valid_customer_paper_tenant_policies(),
         "customer_paper_backend_policies": _valid_customer_paper_backend_policies(),
+        "customer_paper_identity_policies": _valid_customer_paper_identity_policies(),
+        "customer_paper_identity_policy_count": 1,
         "customer_paper_wrong_policy_role_count": 0,
         "customer_paper_runtime_role_valid": True,
         "customer_paper_runtime_schema_usage": True,
@@ -1576,3 +1607,23 @@ def test_cloud_sql_dump_accepts_quoted_column_named_set_config_with_parenthesize
         encoding="utf-8",
     )
     assert inspect_import_dump(dump)["status"] == "PASS"
+
+def test_restore_audit_rejects_missing_or_unsafe_customer_paper_identity_policy():
+    from scripts.verify_staging_restore import customer_paper_identity_policy_failures
+
+    assert customer_paper_identity_policy_failures(None) == [
+        "customer_paper_identity_policies was not reported as a JSON array"
+    ]
+    valid = _valid_customer_paper_identity_policies()
+    assert customer_paper_identity_policy_failures(valid) == []
+
+    for field, replacement in (
+        ("qual", "true"),
+        ("with_check", "true"),
+        ("roles", ["atlas_customer_paper", "public"]),
+        ("cmd", "SELECT"),
+        ("permissive", "RESTRICTIVE"),
+    ):
+        unsafe = [dict(valid[0])]
+        unsafe[0][field] = replacement
+        assert customer_paper_identity_policy_failures(unsafe)
