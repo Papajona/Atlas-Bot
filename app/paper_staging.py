@@ -22,6 +22,7 @@ from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import Field
 from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
 
 from .config import settings
 from .body_limit import BodySizeLimitMiddleware
@@ -256,7 +257,7 @@ async def _primary_reader_preflight() -> dict[str, Any]:
         or bool(row["rolcreaterole"])
         or bool(row["rolcreatedb"])
         or bool(row["rolreplication"])
-        or not bool(row["rolbypassrls"])
+        or bool(row["rolbypassrls"])
         or bool(row["rolinherit"])
         or int(row["memberships"]) != 0
         or not _primary_reader_membership_gate_passes(row["member_count"])
@@ -327,7 +328,15 @@ async def get_existing_customer(
     except (ValueError, TypeError, AttributeError) as exc:
         raise HTTPException(401, "Customer authentication identity is invalid") from exc
 
-    customer_id = await get_customer_paper_identity(auth_user_id=auth_user_id)
+    try:
+        customer_id = await get_customer_paper_identity(auth_user_id=auth_user_id)
+    except (CustomerPaperLedgerBlocked, SQLAlchemyError) as exc:
+        # Identity lookups depend on the isolated paper database. A transient
+        # database outage is a service-unavailable condition, not an unhandled
+        # exception that leaks out as an HTTP 500.
+        raise HTTPException(
+            503, "Customer paper identity service is temporarily unavailable"
+        ) from exc
     if customer_id is None:
         raise HTTPException(
             403,
