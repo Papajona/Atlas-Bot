@@ -50,6 +50,10 @@ DECLARE
     sequence_high_water bigint;
     next_customer_id bigint;
 BEGIN
+    -- Serialize provisioning with Auth-backed identity inserts. Otherwise a
+    -- concurrent nextval/INSERT could be interleaved with setval and be reused.
+    LOCK TABLE customer_paper.identities IN ACCESS EXCLUSIVE MODE;
+
     SELECT GREATEST(
         COALESCE((SELECT MAX(customer_id) FROM customer_paper.accounts), 0),
         COALESCE((SELECT MAX(customer_id) FROM customer_paper.journals), 0),
