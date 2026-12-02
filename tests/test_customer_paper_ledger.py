@@ -8,6 +8,7 @@ from decimal import Decimal
 from pathlib import Path
 
 import pytest
+from sqlalchemy.exc import OperationalError, SQLAlchemyError
 
 from app.config import settings
 from app import customer_paper_ledger as paper_ledger
@@ -37,7 +38,17 @@ from app.customer_paper_ledger import (
     post_customer_paper_journal,
     preflight_isolated_customer_paper_ledger,
     validate_database_url_pair,
+    is_transient_database_error,
 )
+
+
+def test_database_failure_classifier_only_marks_connection_failures_as_outages():
+    assert is_transient_database_error(
+        OperationalError("SELECT 1", {}, Exception("connection refused"))
+    )
+    assert not is_transient_database_error(
+        SQLAlchemyError("permission denied or malformed query")
+    )
 
 
 def _seed_lines(amount: str = "100"):
