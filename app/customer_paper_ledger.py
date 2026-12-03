@@ -815,6 +815,15 @@ class CustomerPaperLedgerBlocked(CustomerPaperLedgerError):
 class CustomerPaperLedgerUnavailable(CustomerPaperLedgerBlocked):
     """A required paper-ledger database/preflight dependency is unavailable."""
 
+    def __init__(self, message: str, *, reason: str | None = None) -> None:
+        super().__init__(message)
+        normalized = str(reason or "").strip().upper()
+        self.reason = (
+            normalized
+            if normalized and len(normalized) <= 80 and normalized.replace("_", "").isalnum()
+            else None
+        )
+
 
 class CustomerPaperLedgerInvariantError(CustomerPaperLedgerBlocked):
     """Persisted ledger state or an internal invariant is inconsistent, not offline."""
@@ -938,7 +947,7 @@ async def _assert_customer_paper_ready() -> dict[str, Any]:
             "CUSTOMER_PAPER_DATABASE_URL_MISSING",
             "PAPER_DATABASE_UNAVAILABLE",
         }:
-            raise CustomerPaperLedgerUnavailable(message)
+            raise CustomerPaperLedgerUnavailable(message, reason=reason)
         raise CustomerPaperLedgerInvariantError(message)
     return result
 
