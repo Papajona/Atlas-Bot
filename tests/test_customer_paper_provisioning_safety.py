@@ -105,6 +105,9 @@ def test_schema_apply_is_single_transaction_and_resets_old_acl_grants():
         '_psql(\n            env,\n            "-v", f"paper_runtime_role={RUNTIME_ROLE}",\n'
         '            "-1",\n            "-f", str(SCHEMA_FILE),\n        )'
     ) in provisioner
+    assert "if args.apply:" in provisioner
+    assert '"-f", str(SCHEMA_FILE)' in provisioner
+    assert "SCHEMA_EXISTS_SQL" not in provisioner.split('if args.apply:', 1)[1].split('if args.setup_role:', 1)[0]
     assert "REVOKE ALL ON ALL TABLES IN SCHEMA customer_paper FROM %I" in sql
     assert "REVOKE ALL ON ALL SEQUENCES IN SCHEMA customer_paper FROM %I" in sql
     assert "REVOKE ALL ON ALL FUNCTIONS IN SCHEMA customer_paper FROM %I" in sql
@@ -1264,6 +1267,9 @@ def test_existing_paper_identity_sequence_is_resynced_above_all_tenant_tables():
     )
     for source in sources:
         assert "DO $atlas_paper_identity_sequence_sync$" in source
+        range_guard_end = source.index("$atlas_paper_identity_range$;")
+        sync_start = source.index("DO $atlas_paper_identity_sequence_sync$")
+        assert sync_start > range_guard_end, "sequence repair must execute outside the create-only collision guard"
         sync = source.split("DO $atlas_paper_identity_sequence_sync$", 1)[1].split(
             "$atlas_paper_identity_sequence_sync$;", 1
         )[0]
@@ -1383,6 +1389,23 @@ def test_identity_sequence_sync_executes_against_order_only_legacy_tenant(schema
             )
             assert new_identity_id > legacy_customer_id
             assert new_identity_id > existing_identity_id
+
+            # Simulate a later schema re-run after another legacy order tenant is
+            # discovered. Re-executing the production sync block must move nextval
+            # above that newly observed tenant instead of becoming a no-op.
+            second_legacy_customer_id = new_identity_id + 500
+            await connection.execute(
+                f"INSERT INTO {quoted_schema}.orders(customer_id) VALUES ($1)",
+                second_legacy_customer_id,
+            )
+            await connection.execute(executable)
+            rerun_identity_id = await connection.fetchval(
+                f"INSERT INTO {quoted_schema}.identities(auth_user_id) "
+                "VALUES ($1) RETURNING customer_id",
+                uuid.uuid4(),
+            )
+            assert rerun_identity_id > second_legacy_customer_id
+            assert rerun_identity_id > new_identity_id
         finally:
             await transaction.rollback()
             await connection.close()
