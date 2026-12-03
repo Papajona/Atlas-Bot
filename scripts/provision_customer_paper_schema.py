@@ -111,6 +111,8 @@ DO $repair_paper_schema_acl$
 DECLARE
     relation_row record;
     policy_table text;
+    restricted_role text;
+    schema_owner text;
 BEGIN
     -- A role may be activated before the base paper migrations are applied.
     -- In that case the public ACL reset above is still useful, but paper-schema
@@ -119,6 +121,35 @@ BEGIN
         RETURN;
     END IF;
 
+    SELECT pg_get_userbyid(nspowner)
+      INTO schema_owner
+      FROM pg_namespace
+     WHERE nspname = 'customer_paper';
+    IF schema_owner IS NULL THEN
+        RAISE EXCEPTION 'customer_paper schema owner is missing; refusing ACL repair';
+    END IF;
+
+    IF EXISTS (
+        SELECT 1
+          FROM pg_default_acl d
+          CROSS JOIN LATERAL aclexplode(d.defaclacl) acl
+         WHERE d.defaclrole = (SELECT oid FROM pg_roles WHERE rolname = schema_owner)
+           AND d.defaclnamespace = 0
+           AND d.defaclobjtype IN ('r', 'S', 'f')
+           AND (
+                acl.grantee = 0
+                OR acl.grantee IN (
+                    SELECT oid FROM pg_roles
+                     WHERE rolname IN ('anon','authenticated','service_role','atlas_paper_reader')
+                )
+           )
+    ) THEN
+        RAISE EXCEPTION 'schema owner has global default ACLs for paper-restricted roles; refusing ACL repair';
+    END IF;
+
+    EXECUTE format('ALTER DEFAULT PRIVILEGES FOR ROLE %I IN SCHEMA customer_paper REVOKE ALL ON TABLES FROM PUBLIC', schema_owner);
+    EXECUTE format('ALTER DEFAULT PRIVILEGES FOR ROLE %I IN SCHEMA customer_paper REVOKE ALL ON SEQUENCES FROM PUBLIC', schema_owner);
+    EXECUTE format('ALTER DEFAULT PRIVILEGES FOR ROLE %I IN SCHEMA customer_paper REVOKE ALL ON FUNCTIONS FROM PUBLIC', schema_owner);
     EXECUTE 'REVOKE ALL PRIVILEGES ON SCHEMA customer_paper FROM PUBLIC';
     EXECUTE 'REVOKE ALL PRIVILEGES ON ALL TABLES IN SCHEMA customer_paper FROM PUBLIC';
     EXECUTE 'REVOKE ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA customer_paper FROM PUBLIC';
@@ -130,9 +161,18 @@ BEGIN
     EXECUTE 'REVOKE ALL PRIVILEGES ON ALL TABLES IN SCHEMA customer_paper FROM atlas_customer_paper';
     EXECUTE 'REVOKE ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA customer_paper FROM atlas_customer_paper';
     EXECUTE 'REVOKE ALL PRIVILEGES ON ALL FUNCTIONS IN SCHEMA customer_paper FROM atlas_customer_paper';
-    EXECUTE 'ALTER DEFAULT PRIVILEGES IN SCHEMA customer_paper REVOKE ALL ON TABLES FROM atlas_customer_paper';
-    EXECUTE 'ALTER DEFAULT PRIVILEGES IN SCHEMA customer_paper REVOKE ALL ON SEQUENCES FROM atlas_customer_paper';
-    EXECUTE 'ALTER DEFAULT PRIVILEGES IN SCHEMA customer_paper REVOKE ALL ON FUNCTIONS FROM atlas_customer_paper';
+    EXECUTE format('ALTER DEFAULT PRIVILEGES FOR ROLE %I IN SCHEMA customer_paper REVOKE ALL ON TABLES FROM atlas_customer_paper', schema_owner);
+    EXECUTE format('ALTER DEFAULT PRIVILEGES FOR ROLE %I IN SCHEMA customer_paper REVOKE ALL ON SEQUENCES FROM atlas_customer_paper', schema_owner);
+    EXECUTE format('ALTER DEFAULT PRIVILEGES FOR ROLE %I IN SCHEMA customer_paper REVOKE ALL ON FUNCTIONS FROM atlas_customer_paper', schema_owner);
+    FOREACH restricted_role IN ARRAY ARRAY[
+        'anon', 'authenticated', 'service_role', 'atlas_paper_reader'
+    ] LOOP
+        IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = restricted_role) THEN
+            EXECUTE format('ALTER DEFAULT PRIVILEGES FOR ROLE %I IN SCHEMA customer_paper REVOKE ALL ON TABLES FROM %I', schema_owner, restricted_role);
+            EXECUTE format('ALTER DEFAULT PRIVILEGES FOR ROLE %I IN SCHEMA customer_paper REVOKE ALL ON SEQUENCES FROM %I', schema_owner, restricted_role);
+            EXECUTE format('ALTER DEFAULT PRIVILEGES FOR ROLE %I IN SCHEMA customer_paper REVOKE ALL ON FUNCTIONS FROM %I', schema_owner, restricted_role);
+        END IF;
+    END LOOP;
 
     FOR relation_row IN
         SELECT format('%I.%I', n.nspname, c.relname) AS qualified_name,
