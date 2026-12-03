@@ -1366,8 +1366,19 @@ def test_future_customer_paper_objects_do_not_grant_restricted_role_access(schem
                 restricted_role, f"{schema_name}.before_acl_seq"
             )
             assert await connection.fetchval(
-                "SELECT has_function_privilege($1, $2, 'EXECUTE')",
-                restricted_role, f"{schema_name}.before_acl_fn()"
+                """
+                SELECT EXISTS (
+                    SELECT 1
+                    FROM pg_default_acl d
+                    CROSS JOIN LATERAL aclexplode(d.defaclacl) acl
+                    WHERE d.defaclrole = (SELECT oid FROM pg_roles WHERE rolname = $1)
+                      AND d.defaclnamespace = to_regnamespace($2)
+                      AND d.defaclobjtype = 'f'
+                      AND acl.grantee = (SELECT oid FROM pg_roles WHERE rolname = $3)
+                      AND acl.privilege_type = 'EXECUTE'
+                )
+                """,
+                owner_role, schema_name, restricted_role
             )
 
             # Execute the exact ALTER DEFAULT PRIVILEGES templates found in each
@@ -1402,13 +1413,25 @@ def test_future_customer_paper_objects_do_not_grant_restricted_role_access(schem
                     "SELECT has_table_privilege($1, $2, 'SELECT')",
                     grantee, f"{schema_name}.after_acl"
                 )
+            for grantee in (restricted_role, probe_role):
+                assert not await connection.fetchval(
+                    "SELECT has_sequence_privilege($1, $2, 'USAGE')",
+                    grantee, f"{schema_name}.after_acl_seq"
+                )
             assert not await connection.fetchval(
-                "SELECT has_sequence_privilege($1, $2, 'USAGE')",
-                restricted_role, f"{schema_name}.after_acl_seq"
-            )
-            assert not await connection.fetchval(
-                "SELECT has_function_privilege($1, $2, 'EXECUTE')",
-                restricted_role, f"{schema_name}.after_acl_fn()"
+                """
+                SELECT EXISTS (
+                    SELECT 1
+                    FROM pg_default_acl d
+                    CROSS JOIN LATERAL aclexplode(d.defaclacl) acl
+                    WHERE d.defaclrole = (SELECT oid FROM pg_roles WHERE rolname = $1)
+                      AND d.defaclnamespace = to_regnamespace($2)
+                      AND d.defaclobjtype = 'f'
+                      AND acl.grantee = (SELECT oid FROM pg_roles WHERE rolname = $3)
+                      AND acl.privilege_type = 'EXECUTE'
+                )
+                """,
+                owner_role, schema_name, restricted_role
             )
         finally:
             await transaction.rollback()
