@@ -349,8 +349,15 @@ async def get_existing_customer(
     try:
         customer_id = await get_customer_paper_identity(auth_user_id=auth_user_id)
     except CustomerPaperLedgerUnavailable as exc:
+        reason = str(getattr(exc, "reason", "") or "").strip().upper()
+        safe_reason = (
+            reason
+            if reason and len(reason) <= 80 and reason.replace("_", "").isalnum()
+            else "PAPER_LEDGER_NOT_READY"
+        )
         raise HTTPException(
-            503, "Customer paper identity service is temporarily unavailable"
+            503,
+            f"Customer paper identity service is blocked by preflight: {safe_reason}",
         ) from exc
     except SQLAlchemyError as exc:
         # Identity storage outages are retryable; SQL permission/query/schema
