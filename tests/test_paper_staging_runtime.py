@@ -504,7 +504,8 @@ def test_paper_customer_auth_maps_identity_storage_outage_to_503(monkeypatch, fa
     async def unavailable_identity(**_kwargs):
         if failure_kind == "paper_ledger_unavailable":
             raise paper_staging.CustomerPaperLedgerUnavailable(
-                "internal database detail must not be disclosed"
+                "internal database detail must not be disclosed",
+                reason="PAPER_DATABASE_PREFLIGHT_QUERY_FAILED",
             )
         raise OperationalError("SELECT", {}, Exception("database connection details must not be disclosed"))
 
@@ -515,7 +516,10 @@ def test_paper_customer_auth_maps_identity_storage_outage_to_503(monkeypatch, fa
         asyncio.run(paper_staging.get_existing_customer("Bearer test"))
 
     assert exc.value.status_code == 503
-    assert exc.value.detail == "Customer paper identity service is temporarily unavailable"
+    assert exc.value.detail == (
+        "Customer paper identity service is blocked by preflight: "
+        "PAPER_DATABASE_PREFLIGHT_QUERY_FAILED"
+    )
     assert "internal database detail" not in exc.value.detail
     assert "connection details" not in exc.value.detail
 
