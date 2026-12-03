@@ -23,6 +23,7 @@ from .paper_execution_model import (
 )
 from .customer_paper_ledger import (
     CustomerPaperLedgerBlocked,
+    CustomerPaperLedgerInvariantError,
     get_customer_paper_balances,
     post_customer_paper_journal,
 )
@@ -324,7 +325,7 @@ async def ensure_customer_paper_account(customer_id: int, currency: str) -> dict
 
 def _cost_inputs() -> tuple[Decimal, Decimal, str]:
     """Return visible configured assumptions; they are not proof of venue calibration."""
-    fee_bps = _finite_decimal(settings.research_taker_bps, "research_taker_bps", non_negative=True)
+    fee_bps = _finite_decimal(settings.customer_paper_spot_taker_bps, "customer_paper_spot_taker_bps", non_negative=True)
     slippage_bps = _finite_decimal(settings.research_slippage_bps, "research_slippage_bps", non_negative=True)
     return fee_bps, slippage_bps, "UNVERIFIED_DEFAULT_ASSUMPTIONS"
 
@@ -683,6 +684,8 @@ async def _fill_open_order(
             base_volume=market["base_volume"],
             participation_rate=str(participation_rate),
         ), "register paper market-bar budget")
+    except CustomerPaperLedgerInvariantError:
+        raise
     except (CustomerPaperLedgerBlocked, CustomerPaperOrderConflict, ValueError) as exc:
         raise CustomerPaperFlowBlocked(f"Shared paper market-bar budget is unavailable: {exc}") from exc
 

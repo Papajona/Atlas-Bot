@@ -4,6 +4,10 @@ import os
 from sqlalchemy import pool
 from sqlalchemy.ext.asyncio import async_engine_from_config
 from alembic import context
+
+# The active Alembic EnvironmentContext is available before this file runs.
+# app.config checks that context rather than trusting an environment-variable flag.
+
 from app.db import Base
 
 config = context.config

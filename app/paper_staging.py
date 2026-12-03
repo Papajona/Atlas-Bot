@@ -2,42 +2,59 @@
 
 This app deliberately does not run app.main's lifespan: that startup initializes the
 general application schema and writes billing state in the primary public schema.
-Only explicit health/readiness, Supabase customer Auth, customer summary, and
-customer-paper ledger routes are exposed by this ASGI app.
+Only explicit health/readiness, Supabase customer Auth, customer summary, read-only
+market scanning, and customer-paper ledger routes are exposed by this ASGI app.
 """
 from __future__ import annotations
 
 import asyncio
 import hashlib
 import hmac
+import logging
 import time
 import uuid
 from decimal import Decimal
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
 from fastapi import FastAPI, Header, HTTPException, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
 from pydantic import Field
-from sqlalchemy import select, text
+from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
 
 from .config import settings
 from .body_limit import BodySizeLimitMiddleware
 from .monitoring import TelemetryMiddleware
-from .db import AppState, CustomerProfile, SessionLocal, engine
+from .db import AppState, SessionLocal, engine
 from .customer_paper_api import _paper_feature_flags, build_customer_paper_router
 from .customer_paper_ledger import (
+    CustomerPaperLedgerBlocked,
+    CustomerPaperLedgerUnavailable,
+    CustomerPaperLedgerInvariantError,
+    is_transient_database_error,
     get_customer_paper_balances,
+    get_customer_paper_equity_history,
+    get_customer_paper_identity,
+    get_or_create_customer_paper_identity,
+    get_customer_paper_workspace_preferences,
     preflight_isolated_customer_paper_ledger,
+    record_customer_paper_equity_snapshot,
+    update_customer_paper_workspace_preferences,
 )
 from .customer_paper_lifecycle import get_customer_paper_positions
+from .data import fetch_forex, fetch_forex_oanda
 from .schemas import CustomerCredentials, MfaChallengeRequest, MfaVerifyRequest
 # Import only the existing Auth/JWT helpers and market-data adapter. The main ASGI
 # app is not mounted or served; its startup/lifespan is never executed in this process.
 from .main import (
-    MarketRequest, _bearer_token, _customer_mfa_factor_ids, _customer_mfa_state,
-    _customer_paper_group_mark_prices, _supabase_request, _supabase_user,
-    _trusted_client_ip, api_rate_limit, customer_claims, market_data,
+    MarketRequest, _SCANNER_MAX_CONCURRENT_FETCHES, _scanner_metrics,
+    _scanner_normalize_symbols, _scanner_scan_symbols,
+    _bearer_token, _customer_mfa_factor_ids, _customer_mfa_state,
+    _customer_paper_group_mark_prices, _normalize_oanda_instrument,
+    _supabase_request, _supabase_user, _trusted_client_ip, api_rate_limit,
+    customer_claims, market_data,
 )
 
 
@@ -53,12 +70,14 @@ _PAPER_API_RATE_WINDOW_SECONDS = 60.0
 _PAPER_API_RATE_LIMIT_PER_MINUTE = 60
 _PAPER_API_IP_RATE_LIMIT_PER_MINUTE = 600
 _PAPER_ORDER_RATE_LIMIT_PER_MINUTE = 12
+_PAPER_MARKET_SCANNER_RATE_LIMIT_PER_MINUTE = 12
 _PAPER_READINESS_RATE_LIMIT_PER_MINUTE = 30
 _PAPER_API_RATE_MAX_BUCKETS = 8192
 _paper_preflight_cache_result: dict[str, Any] | None = None
 _paper_preflight_cache_at = 0.0
 _paper_preflight_cache_lock = asyncio.Lock()
 _paper_api_request_times: dict[str, list[float]] = {}
+_PAPER_SCANNER_SEMAPHORE = asyncio.Semaphore(_SCANNER_MAX_CONCURRENT_FETCHES)
 
 
 # Test fixture for the PostgreSQL membership regression tests. The production preflight
@@ -161,7 +180,7 @@ def _primary_reader_membership_gate_passes(member_count: Any) -> bool:
 
 
 async def _primary_reader_preflight() -> dict[str, Any]:
-    """Permit only read-only access to the two existing tables required for paper auth/kill switch."""
+    """Permit only read-only access to app_state for the paper kill switch."""
     try:
         async with engine.connect() as conn:
             row = (await conn.execute(text("""
@@ -192,20 +211,23 @@ async def _primary_reader_preflight() -> dict[str, Any]:
                            AND n.nspname <> 'public'
                            AND (has_schema_privilege(current_user, n.oid, 'USAGE')
                              OR has_schema_privilege(current_user, n.oid, 'CREATE'))) AS other_schema_privileges,
-                       has_table_privilege(current_user, 'public.customer_profiles', 'SELECT') AS can_read_profiles,
                        has_table_privilege(current_user, 'public.app_state', 'SELECT') AS can_read_app_state,
                        (SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
                          WHERE n.nspname='public' AND c.relkind IN ('r','p','v','m','f')
                            AND (
-                             (c.relname IN ('customer_profiles','app_state') AND (
+                             (c.relname = 'app_state' AND (
                                has_table_privilege(current_user,c.oid,'INSERT')
                                OR has_table_privilege(current_user,c.oid,'UPDATE')
                                OR has_table_privilege(current_user,c.oid,'DELETE')
                                OR has_table_privilege(current_user,c.oid,'TRUNCATE')
                                OR has_table_privilege(current_user,c.oid,'REFERENCES')
                                OR has_table_privilege(current_user,c.oid,'TRIGGER')
+                               OR has_any_column_privilege(current_user,c.oid,'INSERT')
+                               OR has_any_column_privilege(current_user,c.oid,'UPDATE')
+                               OR has_any_column_privilege(current_user,c.oid,'DELETE')
+                               OR has_any_column_privilege(current_user,c.oid,'REFERENCES')
                              ))
-                             OR (c.relname NOT IN ('customer_profiles','app_state') AND (
+                             OR (c.relname <> 'app_state' AND (
                                has_table_privilege(current_user,c.oid,'SELECT')
                                OR has_table_privilege(current_user,c.oid,'INSERT')
                                OR has_table_privilege(current_user,c.oid,'UPDATE')
@@ -213,6 +235,11 @@ async def _primary_reader_preflight() -> dict[str, Any]:
                                OR has_table_privilege(current_user,c.oid,'TRUNCATE')
                                OR has_table_privilege(current_user,c.oid,'REFERENCES')
                                OR has_table_privilege(current_user,c.oid,'TRIGGER')
+                               OR has_any_column_privilege(current_user,c.oid,'SELECT')
+                               OR has_any_column_privilege(current_user,c.oid,'INSERT')
+                               OR has_any_column_privilege(current_user,c.oid,'UPDATE')
+                               OR has_any_column_privilege(current_user,c.oid,'DELETE')
+                               OR has_any_column_privilege(current_user,c.oid,'REFERENCES')
                              ))
                            )) AS unexpected_public_table_privileges,
                        (SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
@@ -228,8 +255,15 @@ async def _primary_reader_preflight() -> dict[str, Any]:
                            AND c.relowner = r.oid) AS owned_public_tables
                 FROM pg_roles r WHERE r.rolname=current_user
             """))).mappings().one()
+    except SQLAlchemyError as exc:
+        reason = (
+            "PRIMARY_DATABASE_UNAVAILABLE"
+            if is_transient_database_error(exc)
+            else "PRIMARY_READ_ONLY_IDENTITY_QUERY_FAILED"
+        )
+        return {"status": "BLOCKED", "reason": reason}
     except Exception:
-        return {"status": "BLOCKED", "reason": "PRIMARY_READ_ONLY_IDENTITY_UNAVAILABLE"}
+        return {"status": "BLOCKED", "reason": "PRIMARY_READ_ONLY_IDENTITY_PREFLIGHT_FAILED"}
 
     observed_role = str(row["current_user"] or "")
     if (
@@ -249,7 +283,6 @@ async def _primary_reader_preflight() -> dict[str, Any]:
         or not bool(row["public_usage"])
         or bool(row["public_create"])
         or int(row["other_schema_privileges"]) != 0
-        or not bool(row["can_read_profiles"])
         or not bool(row["can_read_app_state"])
         or int(row["unexpected_public_table_privileges"]) != 0
         or int(row["public_sequence_privileges"]) != 0
@@ -261,7 +294,7 @@ async def _primary_reader_preflight() -> dict[str, Any]:
     return {
         "status": "PASS",
         "primary_role": observed_role,
-        "primary_access": "SELECT_ONLY_CUSTOMER_PROFILES_AND_APP_STATE",
+        "primary_access": "SELECT_ONLY_APP_STATE",
         "primary_public_schema_writes": False,
     }
 
@@ -296,81 +329,82 @@ async def _paper_runtime_preflight() -> dict[str, Any]:
 
 async def get_existing_customer(
     authorization: str | None,
-    db,
+    db=None,
     require_aal2: bool = True,
-    allow_identity_review_summary: bool = False,
 ):
-    """Verify MFA and an already-provisioned customer using SELECTs only; never self-register."""
+    """Resolve an AAL2 user only inside the isolated paper-ledger identity namespace.
+
+    This staging service does not read or write public.customer_profiles. Legacy
+    public customer references are intentionally unrelated to paper-only tester IDs.
+    """
     claims = await customer_claims(authorization, require_aal2=require_aal2)
     if str(claims.get("aal") or "aal1") != "aal2":
         raise HTTPException(403, "AAL2 MFA verification is required for paper trading")
     uid = str(claims.get("sub") or "").strip()
-    if not uid:
-        raise HTTPException(401, "Customer authentication is invalid")
-    row = (
-        await db.execute(
-            select(
-                CustomerProfile.id,
-                CustomerProfile.auth_user_id,
-                CustomerProfile.status,
-            ).where(CustomerProfile.auth_user_id == uid)
+    try:
+        auth_user_id = str(uuid.UUID(uid))
+    except (ValueError, TypeError, AttributeError) as exc:
+        raise HTTPException(401, "Customer authentication identity is invalid") from exc
+
+    try:
+        customer_id = await get_customer_paper_identity(auth_user_id=auth_user_id)
+    except CustomerPaperLedgerUnavailable as exc:
+        reason = str(getattr(exc, "reason", "") or "").strip().upper()
+        safe_reason = (
+            reason
+            if reason and len(reason) <= 80 and reason.replace("_", "").isalnum()
+            else "PAPER_LEDGER_NOT_READY"
         )
-    ).one_or_none()
-    if row is None:
+        raise HTTPException(
+            503,
+            f"Customer paper identity service is blocked by preflight: {safe_reason}",
+        ) from exc
+    except SQLAlchemyError as exc:
+        # Identity storage outages are retryable; SQL permission/query/schema
+        # defects must remain server errors and must never be disguised as outages.
+        if not is_transient_database_error(exc):
+            raise
+        raise HTTPException(
+            503, "Customer paper identity service is temporarily unavailable"
+        ) from exc
+    if customer_id is None:
         raise HTTPException(
             403,
-            "Customer profile must already exist before paper-only staging access",
+            "Paper profile must be provisioned after email confirmation and authenticator verification",
         )
-    # The legacy rows have non-UUID Auth references and blank encrypted PII.
-    # Until those identities are mapped, no UUID-linked paper account can be
-    # proven distinct from them. Do not allow trading against a potentially
-    # duplicate customer profile.
-    legacy_auth_refs = (
-        await db.execute(
-            select(CustomerProfile.auth_user_id).where(CustomerProfile.auth_user_id != uid)
-        )
-    ).scalars().all()
-    identity_review_required = str(row.status or "").upper() == "PENDING_IDENTITY_REVIEW"
-    for legacy_auth_ref in legacy_auth_refs:
-        try:
-            uuid.UUID(str(legacy_auth_ref))
-        except (ValueError, TypeError, AttributeError):
-            identity_review_required = True
-            if not allow_identity_review_summary:
-                raise HTTPException(
-                    409,
-                    "Paper access is paused until legacy customer identities are manually reviewed. Contact support.",
-                )
-            break
-
-    # Keep PII/encrypted columns out of the query: this service has no encryption
-    # keyring and only needs the numeric tenant ID and active status.
     profile = SimpleNamespace(
-        id=row.id,
-        auth_user_id=row.auth_user_id,
-        status=row.status,
-        identity_review_required=identity_review_required,
+        id=int(customer_id),
+        auth_user_id=auth_user_id,
+        status="ACTIVE",
+        identity_review_required=False,
     )
-    if str(getattr(profile, "status", "")).upper() != "ACTIVE" and not (
-        allow_identity_review_summary
-        and identity_review_required
-        and str(getattr(profile, "status", "")).upper() == "PENDING_IDENTITY_REVIEW"
-    ):
-        raise HTTPException(403, "Customer account is not active")
     return profile, claims
 
 
 async def _paper_state_guard() -> None:
     """Check database and paper-ledger gates, then honor the persisted kill switch."""
     result = await _cached_paper_runtime_preflight()
+    gate_headers = {"X-Atlas-Paper-Gate": "blocked"}
     if result.get("status") != "PASS":
-        raise HTTPException(503, "Paper-only staging preflight is blocked: " + str(result.get("reason") or "UNKNOWN"))
+        raise HTTPException(
+            503,
+            "Paper-only staging preflight is blocked: " + str(result.get("reason") or "UNKNOWN"),
+            headers=gate_headers,
+        )
     async with SessionLocal() as db:
         state = await db.get(AppState, 1)
     if state is None:
-        raise HTTPException(503, "Paper-only staging risk state has not been provisioned")
+        raise HTTPException(
+            503,
+            "Paper-only staging risk state has not been provisioned",
+            headers=gate_headers,
+        )
     if state.kill_switch:
-        raise HTTPException(409, "Customer paper trading is halted by platform risk state")
+        raise HTTPException(
+            409,
+            "Customer paper trading is halted by platform risk state",
+            headers=gate_headers,
+        )
 
 
 app = FastAPI(
@@ -381,8 +415,92 @@ app = FastAPI(
     openapi_url=None,
 )
 
+
+@app.exception_handler(CustomerPaperLedgerUnavailable)
+async def _paper_ledger_unavailable_handler(
+    _request: Request, _exc: CustomerPaperLedgerUnavailable
+) -> JSONResponse:
+    return JSONResponse(
+        status_code=503,
+        content={"detail": "Customer paper ledger is temporarily unavailable"},
+    )
+
+
+@app.exception_handler(CustomerPaperLedgerInvariantError)
+async def _paper_ledger_invariant_handler(
+    _request: Request, _exc: CustomerPaperLedgerInvariantError
+) -> JSONResponse:
+    return JSONResponse(
+        status_code=500,
+        content={"detail": "Customer paper ledger consistency check failed"},
+    )
+
+
+@app.exception_handler(CustomerPaperLedgerBlocked)
+async def _paper_ledger_blocked_handler(
+    _request: Request, _exc: CustomerPaperLedgerBlocked
+) -> JSONResponse:
+    return JSONResponse(
+        status_code=500,
+        content={"detail": "Customer paper ledger operation failed its safety checks"},
+    )
+
+
+@app.exception_handler(SQLAlchemyError)
+async def _paper_database_error_handler(
+    _request: Request, exc: SQLAlchemyError
+) -> JSONResponse:
+    if is_transient_database_error(exc):
+        return JSONResponse(
+            status_code=503,
+            content={"detail": "Staging database dependency is temporarily unavailable"},
+        )
+    return JSONResponse(
+        status_code=500,
+        content={"detail": "Staging database operation failed"},
+    )
+
+
+_PAPER_STAGING_UI_DIR = Path(__file__).resolve().parent / "paper_staging_ui"
+
+
+@app.get("/", include_in_schema=True)
+async def paper_staging_home():
+    """Serve the dedicated browser console for the restricted paper-only API."""
+    return FileResponse(
+        _PAPER_STAGING_UI_DIR / "index.html",
+        media_type="text/html; charset=utf-8",
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@app.get("/paper-staging.js", include_in_schema=True)
+async def paper_staging_javascript():
+    """Serve same-origin browser code under the staging Content Security Policy."""
+    return FileResponse(
+        _PAPER_STAGING_UI_DIR / "paper-staging.js",
+        media_type="application/javascript",
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@app.get("/paper-staging.css", include_in_schema=True)
+async def paper_staging_stylesheet():
+    """Serve the small responsive stylesheet for the paper testing console."""
+    return FileResponse(
+        _PAPER_STAGING_UI_DIR / "paper-staging.css",
+        media_type="text/css; charset=utf-8",
+        headers={"Cache-Control": "no-store"},
+    )
+
+
 # Reject oversized customer-paper request bodies before auth/route handlers buffer them.
-app.add_middleware(BodySizeLimitMiddleware, max_bytes=settings.max_request_body_bytes)
+app.add_middleware(
+    BodySizeLimitMiddleware,
+    max_bytes=settings.max_request_body_bytes,
+    body_idle_timeout_seconds=settings.request_body_idle_timeout_seconds,
+    body_total_timeout_seconds=settings.request_body_total_timeout_seconds,
+)
 
 # Preserve the existing per-IP plus per-authenticated-identity rate limiter without
 # mounting the main application's production routes or lifespan.
@@ -392,12 +510,15 @@ app.middleware("http")(api_rate_limit)
 @app.middleware("http")
 async def _paper_customer_api_rate_limit(request: Request, call_next):
     path = request.url.path
-    if path.startswith("/api/customer/paper/"):
-        request_class = (
-            "order"
-            if request.method.upper() == "POST" and "/orders" in path
-            else "general"
-        )
+    if path.startswith("/api/customer/paper/") or path == "/api/customer/market-scanner":
+        if path == "/api/customer/market-scanner":
+            request_class = "market"
+        else:
+            request_class = (
+                "order"
+                if request.method.upper() == "POST" and "/orders" in path
+                else "general"
+            )
         raw_authorization = str(request.headers.get("authorization") or "").strip()
         if raw_authorization.lower().startswith("bearer "):
             # Match _bearer_token exactly: case-insensitive scheme, split once, trim token.
@@ -410,6 +531,8 @@ async def _paper_customer_api_rate_limit(request: Request, call_next):
         limit = (
             _PAPER_ORDER_RATE_LIMIT_PER_MINUTE
             if request_class == "order"
+            else _PAPER_MARKET_SCANNER_RATE_LIMIT_PER_MINUTE
+            if request_class == "market"
             else _PAPER_API_RATE_LIMIT_PER_MINUTE
         )
         if not _allow_paper_api_request(
@@ -494,6 +617,21 @@ async def paper_customer_login(req: CustomerCredentials):
         "/auth/v1/token?grant_type=password",
         payload={"email": req.email.strip().lower(), "password": req.password},
     )
+
+
+@app.post("/api/auth/logout")
+async def paper_customer_logout(authorization: str | None = Header(default=None)):
+    """Revoke the caller's current Supabase Auth session during browser sign-out."""
+    token = _bearer_token(authorization)
+    # Resolve the user first so this endpoint cannot be used as an unauthenticated
+    # Auth-service relay. Supabase invalidates the session associated with this JWT.
+    await _supabase_user(token)
+    await _supabase_request(
+        "/auth/v1/logout?scope=local",
+        payload={},
+        access_token=token,
+    )
+    return {"status": "SIGNED_OUT"}
 
 
 @app.get("/api/auth/mfa/status")
@@ -582,17 +720,33 @@ async def paper_customer_mfa_verify(
 
 @app.post("/api/auth/profile/provision")
 async def paper_customer_profile_provision(authorization: str | None = Header(default=None)):
-    """Provision only the caller's profile after email confirmation and TOTP AAL2."""
-    await customer_claims(authorization, require_aal2=True)
+    """Provision a paper-only tenant after authoritative email and TOTP AAL2 checks."""
+    claims = await customer_claims(authorization, require_aal2=True)
     token = _bearer_token(authorization)
+    auth_user_id = str(claims.get("sub") or "").strip()
     user = await _supabase_user(token)
-    if not user.get("email_confirmed_at"):
+    if not auth_user_id or user.get("id") != auth_user_id:
+        raise HTTPException(401, "Customer Auth identity could not be verified")
+    if not user.get("email_confirmed_at") or not str(user.get("email") or "").strip():
         raise HTTPException(403, "A confirmed email address is required")
-    return await _supabase_request(
-        "/functions/v1/customer-profile-provision",
-        payload={},
-        access_token=token,
-    )
+
+    mfa_state = await _customer_mfa_state(authorization)
+    if not mfa_state.get("enabled") or mfa_state.get("aal") != "aal2":
+        raise HTTPException(403, "A verified TOTP authenticator and AAL2 session are required")
+
+    # The mapping exists only in customer_paper.identities. It never links or
+    # modifies the 18 legacy public.customer_profiles records.
+    await _paper_state_guard()
+    try:
+        mapping = await get_or_create_customer_paper_identity(auth_user_id=auth_user_id)
+    except ValueError as exc:
+        raise HTTPException(401, "Customer Auth identity is invalid") from exc
+    return {
+        "status": "PROVISIONED" if mapping["created"] else "ALREADY_PROVISIONED",
+        "customer_id": mapping["customer_id"],
+        "account_status": "ACTIVE",
+        "paper_only": True,
+    }
 
 
 @app.get("/api/customer/me")
@@ -601,11 +755,10 @@ async def paper_customer_me(authorization: str | None = Header(default=None)):
         # Summary is read-only: show the authenticated user's own Auth PII and
         # an explicit review flag without granting paper-ledger access.
         profile, claims = await get_existing_customer(
-            authorization, db, allow_identity_review_summary=True
+            authorization, db
         )
-    # The paper-staging runtime has a read-only identity role and deliberately
-    # no application encryption keyring. Do not select EncryptedText columns
-    # from customer_profiles; resolve display PII from the verified Auth user.
+    # Resolve display PII from the authoritative Supabase Auth user. The paper
+    # tenant ID comes from customer_paper.identities, not public customer_profiles.
     user = await _supabase_user(_bearer_token(authorization))
     uid = str(claims.get("sub") or "").strip()
     if not uid or user.get("id") != uid:
@@ -622,31 +775,256 @@ async def paper_customer_me(authorization: str | None = Header(default=None)):
     }
 
 
+@app.get("/api/customer/market-scanner")
+async def paper_customer_market_scanner(
+    exchange: str = "binance",
+    asset_class: str = "crypto",
+    symbols: str | None = None,
+    authorization: str | None = Header(default=None),
+):
+    """Serve bounded, read-only customer scanner data without creating paper orders."""
+    if not settings.paper_staging_market_scanner_enabled:
+        raise HTTPException(404, "Market scanner is not enabled in this environment")
+
+    async with SessionLocal() as db:
+        await get_existing_customer(authorization, db, require_aal2=True)
+
+    asset = str(asset_class or "crypto").strip().lower()
+    if asset not in {"crypto", "forex", "commodity"}:
+        raise HTTPException(422, "Unsupported scanner asset class")
+    defaults = {
+        "crypto": "BTC/USDT:USDT,ETH/USDT:USDT,SOL/USDT:USDT,XRP/USDT:USDT",
+        "forex": "EUR_USD,GBP_USD,USD_JPY,AUD_USD,USD_CAD",
+        "commodity": "XAU_USD,XAG_USD,WTICO_USD,BCO_USD,NATGAS_USD",
+    }
+    requested = _scanner_normalize_symbols(
+        symbols if symbols is not None else defaults[asset]
+    )
+    if not requested:
+        raise HTTPException(422, "At least one valid market symbol is required")
+
+    if asset == "crypto":
+        import ccxt
+        if exchange not in ccxt.exchanges:
+            raise HTTPException(422, "Unsupported exchange")
+        provider = exchange
+        fetch = lambda symbol: market_data(
+            MarketRequest(
+                asset="crypto",
+                symbol=symbol,
+                exchange=exchange,
+                timeframe="15m",
+                days=30,
+            )
+        )
+    else:
+        if asset == "forex":
+            allowed_fx = {
+                _normalize_oanda_instrument(symbol)
+                for symbol in settings.adaptive_established_fx_symbols.split(",")
+                if symbol.strip()
+            }
+            requested = list(dict.fromkeys(
+                _normalize_oanda_instrument(symbol) for symbol in requested
+            ))
+            if not requested or any(symbol not in allowed_fx for symbol in requested):
+                raise HTTPException(422, "FX scanner symbols must belong to the configured major currency universe")
+        use_oanda_practice = bool(
+            settings.forex_broker == "oanda"
+            and settings.oanda_practice
+            and settings.oanda_account_id
+            and settings.oanda_api_token
+        )
+        if asset == "commodity":
+            if not use_oanda_practice:
+                raise HTTPException(
+                    503,
+                    "Commodity scanning requires explicitly configured OANDA practice credentials; no live provider is used",
+                )
+            allowed_commodities = {
+                _normalize_oanda_instrument(symbol)
+                for symbol in settings.adaptive_established_commodity_symbols.split(",")
+                if symbol.strip()
+            }
+            requested = list(dict.fromkeys(
+                _normalize_oanda_instrument(symbol) for symbol in requested
+            ))
+            if not requested or any(symbol not in allowed_commodities for symbol in requested):
+                raise HTTPException(422, "Commodity scanner symbols must belong to the configured established instrument universe")
+        if use_oanda_practice:
+            provider = "oanda_practice"
+            fetch = lambda symbol: fetch_forex_oanda(
+                _normalize_oanda_instrument(symbol), "15m", 30
+            )
+        else:
+            provider = "yfinance_fx"
+            fetch = lambda symbol: fetch_forex(symbol, "15m", 30)
+
+    results = await _scanner_scan_symbols(
+        requested,
+        fetch=fetch,
+        metrics=_scanner_metrics,
+        semaphore=_PAPER_SCANNER_SEMAPHORE,
+        logger=logging.getLogger(__name__),
+    )
+    for result in results:
+        result["asset_class"] = asset
+        result["data_source"] = provider
+    results.sort(
+        key=lambda row: abs(float(row.get("score", 0.0) or 0.0)),
+        reverse=True,
+    )
+    return {
+        "asset_class": asset,
+        "exchange": provider,
+        "timeframe": "15m",
+        "data_source": provider,
+        "read_only": True,
+        "results": results,
+    }
+
+async def _record_paper_equity_snapshot_best_effort(
+    *,
+    customer_id: int,
+    equity: Decimal,
+    cash_equity: Decimal,
+    currency: str,
+) -> bool:
+    """Keep the paper portfolio read available when its optional history insert fails."""
+    try:
+        await record_customer_paper_equity_snapshot(
+            customer_id=customer_id,
+            equity=equity,
+            cash_equity=cash_equity,
+            currency=currency,
+        )
+        return True
+    except Exception:
+        logging.getLogger(__name__).exception(
+            "Customer paper equity snapshot failed; returning portfolio without a new history point"
+        )
+        return False
+
+
 @app.get("/api/customer/portfolio")
 async def paper_customer_portfolio(authorization: str | None = Header(default=None)):
-    await _paper_state_guard()
+    # Authenticate first so unauthenticated callers cannot probe preflight or
+    # kill-switch state. Keep the paper gate before any balance/portfolio read.
     async with SessionLocal() as db:
         profile, _claims = await get_existing_customer(authorization, db)
+    await _paper_state_guard()
     balances = await get_customer_paper_balances(customer_id=int(profile.id))
     positions = await get_customer_paper_positions(customer_id=int(profile.id))
-    by_code = {
-        str(row.get("account_code") or ""): Decimal(str(row.get("balance") or "0"))
-        for row in balances
-    }
-    cash = by_code.get("PAPER_CASH")
-    # Open positions require a current, verified mark to calculate total equity.
-    # Never substitute cost basis or a stale value and label it as market equity.
-    equity = (
-        float(cash)
-        if cash is not None and not positions
+    cash_rows = [
+        row for row in balances
+        if str(row.get("account_code") or "") == "PAPER_CASH"
+    ]
+    # Only a single USDT cash balance with no open positions has a verified
+    # portfolio valuation in this paper-only path. Positions without fresh marks
+    # remain unavailable; cost basis is never substituted for current equity.
+    candidate_cash = (
+        Decimal(str(cash_rows[0].get("balance") or "0"))
+        if len(cash_rows) == 1
+        and str(cash_rows[0].get("currency") or "").upper() == "USDT"
         else None
     )
+    cash = (
+        candidate_cash
+        if candidate_cash is not None and candidate_cash.is_finite() and candidate_cash >= 0
+        else None
+    )
+    equity = float(cash) if cash is not None and not positions else None
+    if equity is not None:
+        await _record_paper_equity_snapshot_best_effort(
+            customer_id=int(profile.id),
+            equity=cash,
+            cash_equity=cash,
+            currency="USDT",
+        )
     return {
         "equity": equity,
         "cash_equity": float(cash) if cash is not None else None,
+        "currency": "USDT" if cash is not None else None,
         "positions": positions,
         "virtual_only": True,
-        "valuation_status": "CASH_ONLY" if not positions else "CURRENT_MARK_REQUIRED",
+        "valuation_status": "CASH_ONLY" if equity is not None else (
+            "CURRENT_MARK_REQUIRED" if positions else "CASH_BALANCE_UNAVAILABLE"
+        ),
+    }
+
+
+@app.get("/api/customer/portfolio/equity-history")
+async def paper_customer_portfolio_equity_history(
+    days: int = 30,
+    authorization: str | None = Header(default=None),
+):
+    if days not in {7, 30}:
+        raise HTTPException(422, "Equity history window must be 7 or 30 days")
+    async with SessionLocal() as db:
+        profile, _claims = await get_existing_customer(authorization, db)
+    await _paper_state_guard()
+    try:
+        points = await get_customer_paper_equity_history(
+            customer_id=int(profile.id),
+            days=days,
+        )
+    except CustomerPaperLedgerUnavailable as exc:
+        raise HTTPException(503, "Verified paper equity history is unavailable") from exc
+    except ValueError as exc:
+        raise HTTPException(422, "Verified paper equity history request is invalid") from exc
+    return {
+        "scope": "customer_only",
+        "days": days,
+        "points": points,
+        "history_available": bool(points),
+        "history_complete": False,
+        "sampling_interval_minutes": 15,
+        "sampling_description": (
+            "Observed paper cash equity only while there are no open positions; "
+            "unpriced positions and unobserved intervals are not interpolated."
+        ),
+    }
+
+
+@app.get("/api/customer/workspace-preferences")
+async def paper_customer_get_workspace_preferences(
+    authorization: str | None = Header(default=None),
+):
+    async with SessionLocal() as db:
+        profile, _claims = await get_existing_customer(authorization, db)
+    try:
+        result = await get_customer_paper_workspace_preferences(
+            customer_id=int(profile.id)
+        )
+    except CustomerPaperLedgerUnavailable as exc:
+        raise HTTPException(503, "Customer workspace preferences are unavailable") from exc
+    return {
+        "scope": "customer_only",
+        "configured": result["configured"],
+        "preferences": result["preferences"],
+    }
+
+
+@app.patch("/api/customer/workspace-preferences")
+async def paper_customer_update_workspace_preferences(
+    req: dict,
+    authorization: str | None = Header(default=None),
+):
+    async with SessionLocal() as db:
+        profile, _claims = await get_existing_customer(authorization, db)
+    try:
+        result = await update_customer_paper_workspace_preferences(
+            customer_id=int(profile.id),
+            updates=req,
+        )
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    except CustomerPaperLedgerUnavailable as exc:
+        raise HTTPException(503, "Customer workspace preferences are unavailable") from exc
+    return {
+        "scope": "customer_only",
+        "configured": result["configured"],
+        "preferences": result["preferences"],
     }
 
 
