@@ -658,7 +658,39 @@ DECLARE
     policy_table text;
     restricted_role text;
     relation_row record;
+    schema_owner text;
 BEGIN
+    SELECT pg_get_userbyid(nspowner)
+      INTO schema_owner
+      FROM pg_namespace
+     WHERE nspname = 'customer_paper';
+    IF schema_owner IS NULL THEN
+        RAISE EXCEPTION 'customer_paper schema owner is missing; refusing ACL provisioning';
+    END IF;
+
+    -- Per-schema defaults cannot revoke globally inherited defaults. Block this
+    -- migration if the schema owner would re-grant paper access to future objects.
+    IF EXISTS (
+        SELECT 1
+          FROM pg_default_acl d
+          CROSS JOIN LATERAL aclexplode(d.defaclacl) acl
+         WHERE d.defaclrole = (SELECT oid FROM pg_roles WHERE rolname = schema_owner)
+           AND d.defaclnamespace = 0
+           AND d.defaclobjtype IN ('r', 'S', 'f')
+           AND (
+                acl.grantee = 0
+                OR acl.grantee IN (
+                    SELECT oid FROM pg_roles
+                     WHERE rolname IN ('anon','authenticated','service_role','atlas_paper_reader')
+                )
+           )
+    ) THEN
+        RAISE EXCEPTION 'schema owner has global default ACLs for paper-restricted roles; remove those defaults safely before applying paper migration';
+    END IF;
+
+    EXECUTE format('ALTER DEFAULT PRIVILEGES FOR ROLE %I IN SCHEMA customer_paper REVOKE ALL ON TABLES FROM PUBLIC', schema_owner);
+    EXECUTE format('ALTER DEFAULT PRIVILEGES FOR ROLE %I IN SCHEMA customer_paper REVOKE ALL ON SEQUENCES FROM PUBLIC', schema_owner);
+    EXECUTE format('ALTER DEFAULT PRIVILEGES FOR ROLE %I IN SCHEMA customer_paper REVOKE ALL ON FUNCTIONS FROM PUBLIC', schema_owner);
     -- Supabase API/service identities and the separate primary reader must never
     -- retain access to the isolated customer-paper schema, including old objects.
     FOREACH restricted_role IN ARRAY ARRAY[
@@ -670,9 +702,9 @@ BEGIN
             EXECUTE format('REVOKE ALL ON ALL SEQUENCES IN SCHEMA customer_paper FROM %I', restricted_role);
             EXECUTE format('REVOKE ALL ON ALL FUNCTIONS IN SCHEMA customer_paper FROM %I', restricted_role);
             -- Strip schema-scoped future-object grants as well as existing ACLs.
-            EXECUTE format('ALTER DEFAULT PRIVILEGES IN SCHEMA customer_paper REVOKE ALL ON TABLES FROM %I', restricted_role);
-            EXECUTE format('ALTER DEFAULT PRIVILEGES IN SCHEMA customer_paper REVOKE ALL ON SEQUENCES FROM %I', restricted_role);
-            EXECUTE format('ALTER DEFAULT PRIVILEGES IN SCHEMA customer_paper REVOKE ALL ON FUNCTIONS FROM %I', restricted_role);
+            EXECUTE format('ALTER DEFAULT PRIVILEGES FOR ROLE %I IN SCHEMA customer_paper REVOKE ALL ON TABLES FROM %I', schema_owner, restricted_role);
+            EXECUTE format('ALTER DEFAULT PRIVILEGES FOR ROLE %I IN SCHEMA customer_paper REVOKE ALL ON SEQUENCES FROM %I', schema_owner, restricted_role);
+            EXECUTE format('ALTER DEFAULT PRIVILEGES FOR ROLE %I IN SCHEMA customer_paper REVOKE ALL ON FUNCTIONS FROM %I', schema_owner, restricted_role);
             FOR relation_row IN
                 SELECT format('%I.%I', n.nspname, c.relname) AS qualified_name,
                        string_agg(format('%I', a.attname), ', ' ORDER BY a.attnum) AS column_names
@@ -699,9 +731,9 @@ BEGIN
     EXECUTE format('REVOKE ALL ON ALL TABLES IN SCHEMA customer_paper FROM %I', role_name);
     EXECUTE format('REVOKE ALL ON ALL SEQUENCES IN SCHEMA customer_paper FROM %I', role_name);
     EXECUTE format('REVOKE ALL ON ALL FUNCTIONS IN SCHEMA customer_paper FROM %I', role_name);
-    EXECUTE format('ALTER DEFAULT PRIVILEGES IN SCHEMA customer_paper REVOKE ALL ON TABLES FROM %I', role_name);
-    EXECUTE format('ALTER DEFAULT PRIVILEGES IN SCHEMA customer_paper REVOKE ALL ON SEQUENCES FROM %I', role_name);
-    EXECUTE format('ALTER DEFAULT PRIVILEGES IN SCHEMA customer_paper REVOKE ALL ON FUNCTIONS FROM %I', role_name);
+    EXECUTE format('ALTER DEFAULT PRIVILEGES FOR ROLE %I IN SCHEMA customer_paper REVOKE ALL ON TABLES FROM %I', schema_owner, role_name);
+    EXECUTE format('ALTER DEFAULT PRIVILEGES FOR ROLE %I IN SCHEMA customer_paper REVOKE ALL ON SEQUENCES FROM %I', schema_owner, role_name);
+    EXECUTE format('ALTER DEFAULT PRIVILEGES FOR ROLE %I IN SCHEMA customer_paper REVOKE ALL ON FUNCTIONS FROM %I', schema_owner, role_name);
     -- Clear any old public-schema table/column grants from the activated login too.
     EXECUTE format('REVOKE ALL ON SCHEMA public FROM %I', role_name);
     EXECUTE format('REVOKE ALL ON ALL TABLES IN SCHEMA public FROM %I', role_name);
