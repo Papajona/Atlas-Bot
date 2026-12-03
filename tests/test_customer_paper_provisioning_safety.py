@@ -14,11 +14,13 @@ import pytest
 from scripts.provision_customer_paper_schema import (
     IDENTITY_SQL,
     ROLE_LOGIN_SQL,
+    DATABASE_CONNECT_SQL,
     SCHEMA_EXISTS_SQL,
     VERIFY_SQL,
     _connection_env,
     _pgpass_escape,
     _role_login_verified,
+    _role_connect_verified,
     _role_acl_repair_sql,
     _role_setup_sql,
     _runtime_connection_uri,
@@ -110,9 +112,10 @@ def test_schema_apply_is_single_transaction_and_resets_old_acl_grants():
     assert "ALTER DEFAULT PRIVILEGES IN SCHEMA customer_paper REVOKE ALL ON TABLES FROM PUBLIC" in sql
     assert "restricted_role IN ARRAY ARRAY[" in sql
     assert "'anon', 'authenticated', 'service_role', 'atlas_paper_reader'" in sql
-    assert "ALTER DEFAULT PRIVILEGES IN SCHEMA customer_paper REVOKE ALL ON TABLES FROM %I" in sql
-    assert "ALTER DEFAULT PRIVILEGES IN SCHEMA customer_paper REVOKE ALL ON SEQUENCES FROM %I" in sql
-    assert "ALTER DEFAULT PRIVILEGES IN SCHEMA customer_paper REVOKE ALL ON FUNCTIONS FROM %I" in sql
+    assert "ALTER DEFAULT PRIVILEGES FOR ROLE %I IN SCHEMA customer_paper REVOKE ALL ON TABLES FROM %I" in sql
+    assert "ALTER DEFAULT PRIVILEGES FOR ROLE %I IN SCHEMA customer_paper REVOKE ALL ON SEQUENCES FROM %I" in sql
+    assert "ALTER DEFAULT PRIVILEGES FOR ROLE %I IN SCHEMA customer_paper REVOKE ALL ON FUNCTIONS FROM %I" in sql
+    assert "schema owner has global default ACLs for paper-restricted roles" in sql
     assert "role_name text := current_setting('app.paper_runtime_role', true);" in sql
     assert "role_name text := 'atlas_customer_paper';" not in sql
     assert "FORCE ROW LEVEL SECURITY" in sql
@@ -150,6 +153,10 @@ def test_role_setup_accepts_only_supabase_managed_control_plane_membership():
     assert _role_login_verified("true") is True
     assert _role_login_verified("f") is False
     assert _role_login_verified("") is False
+    assert _role_connect_verified("t") is True
+    assert _role_connect_verified("true") is True
+    assert _role_connect_verified("f") is False
+    assert DATABASE_CONNECT_SQL == "SELECT has_database_privilege('atlas_customer_paper', 'postgres', 'CONNECT')::text;"
     assert SCHEMA_EXISTS_SQL == "SELECT (to_regnamespace('customer_paper') IS NOT NULL)::text;"
     repair_sql = _role_acl_repair_sql()
     assert repair_sql.startswith("BEGIN;")
@@ -160,9 +167,11 @@ def test_role_setup_accepts_only_supabase_managed_control_plane_membership():
     assert "REVOKE ALL PRIVILEGES ON ALL TABLES IN SCHEMA customer_paper FROM atlas_customer_paper" in repair_sql
     assert "REVOKE ALL PRIVILEGES (%s) ON TABLE %s FROM atlas_customer_paper" in repair_sql
     assert "to_regnamespace('customer_paper') IS NULL" in repair_sql
-    assert "ALTER DEFAULT PRIVILEGES IN SCHEMA customer_paper REVOKE ALL ON TABLES FROM atlas_customer_paper" in repair_sql
-    assert "ALTER DEFAULT PRIVILEGES IN SCHEMA customer_paper REVOKE ALL ON SEQUENCES FROM atlas_customer_paper" in repair_sql
-    assert "ALTER DEFAULT PRIVILEGES IN SCHEMA customer_paper REVOKE ALL ON FUNCTIONS FROM atlas_customer_paper" in repair_sql
+    assert "ALTER DEFAULT PRIVILEGES FOR ROLE %I IN SCHEMA customer_paper REVOKE ALL ON TABLES FROM atlas_customer_paper" in repair_sql
+    assert "ALTER DEFAULT PRIVILEGES FOR ROLE %I IN SCHEMA customer_paper REVOKE ALL ON SEQUENCES FROM atlas_customer_paper" in repair_sql
+    assert "ALTER DEFAULT PRIVILEGES FOR ROLE %I IN SCHEMA customer_paper REVOKE ALL ON FUNCTIONS FROM atlas_customer_paper" in repair_sql
+    assert "schema owner has global default ACLs for paper-restricted roles" in repair_sql
+    assert "GRANT CONNECT ON DATABASE postgres TO atlas_customer_paper;" in repair_sql
     assert "GRANT USAGE ON SCHEMA customer_paper TO atlas_customer_paper" in repair_sql
     assert "GRANT SELECT, INSERT ON customer_paper.identities TO atlas_customer_paper" in repair_sql
     assert "GRANT USAGE ON ALL SEQUENCES IN SCHEMA customer_paper TO atlas_customer_paper" in repair_sql
@@ -173,6 +182,10 @@ def test_role_setup_accepts_only_supabase_managed_control_plane_membership():
     provisioner = Path("scripts/provision_customer_paper_schema.py").read_text(encoding="utf-8")
     assert 'login_verified = _role_login_verified(_psql(env, "-c", ROLE_LOGIN_SQL))' in provisioner
     assert "or not login_verified" in provisioner
+    assert "DATABASE_CONNECT_SQL" in provisioner
+    assert "_role_connect_verified(_psql(env, \"-c\", DATABASE_CONNECT_SQL))" in provisioner
+    assert "or not connect_verified" in provisioner
+    assert "Refusing ACL repair: current database role cannot grant database CONNECT" in provisioner
 
 
 def test_paper_schema_migration_revokes_service_and_reader_access():
@@ -192,9 +205,10 @@ def test_paper_schema_migration_revokes_service_and_reader_access():
     assert "REVOKE ALL PRIVILEGES (%s) ON TABLE %s FROM %I" in migration
     assert "REVOKE ALL PRIVILEGES ON SCHEMA customer_paper FROM PUBLIC" in migration
     assert "ALTER DEFAULT PRIVILEGES IN SCHEMA customer_paper REVOKE ALL ON TABLES FROM PUBLIC" in migration
-    assert "ALTER DEFAULT PRIVILEGES IN SCHEMA customer_paper REVOKE ALL ON TABLES FROM %I" in migration
-    assert "ALTER DEFAULT PRIVILEGES IN SCHEMA customer_paper REVOKE ALL ON SEQUENCES FROM %I" in migration
-    assert "ALTER DEFAULT PRIVILEGES IN SCHEMA customer_paper REVOKE ALL ON FUNCTIONS FROM %I" in migration
+    assert "ALTER DEFAULT PRIVILEGES FOR ROLE %I IN SCHEMA customer_paper REVOKE ALL ON TABLES FROM %I" in migration
+    assert "ALTER DEFAULT PRIVILEGES FOR ROLE %I IN SCHEMA customer_paper REVOKE ALL ON SEQUENCES FROM %I" in migration
+    assert "ALTER DEFAULT PRIVILEGES FOR ROLE %I IN SCHEMA customer_paper REVOKE ALL ON FUNCTIONS FROM %I" in migration
+    assert "schema owner has global default ACLs for paper-restricted roles" in migration
     assert "REVOKE ALL ON ALL TABLES IN SCHEMA public FROM %I" in migration
 
 
