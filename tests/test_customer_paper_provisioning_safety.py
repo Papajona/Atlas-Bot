@@ -1251,6 +1251,172 @@ def test_paper_identity_range_guard_includes_order_only_legacy_tenants():
         assert "FROM customer_paper.orders" in guard
         assert "existing_max >= 8100000000000000000" in guard
 
+@pytest.mark.postgres
+@pytest.mark.skipif(
+    not os.getenv("ATLAS_POSTGRES_URL"),
+    reason="requires the disposable PostgreSQL database provisioned by the mandatory customer-paper CI gate",
+)
+@pytest.mark.parametrize(
+    "schema_path",
+    [
+        "scripts/customer_paper_ledger_schema.sql",
+        "supabase/migrations/20261202162954_atlas_customer_paper_equity_history_and_workspace_preferences.sql",
+    ],
+)
+def test_future_customer_paper_objects_do_not_grant_restricted_role_access(schema_path):
+    """Execute owner-scoped production default-ACL revokes and inspect later objects."""
+    import asyncio
+    import uuid
+
+    import asyncpg
+
+    source = Path(schema_path).read_text(encoding="utf-8")
+    default_acl_templates = {
+        "tables": (
+            "ALTER DEFAULT PRIVILEGES FOR ROLE %I IN SCHEMA customer_paper "
+            "REVOKE ALL ON TABLES FROM %I"
+        ),
+        "sequences": (
+            "ALTER DEFAULT PRIVILEGES FOR ROLE %I IN SCHEMA customer_paper "
+            "REVOKE ALL ON SEQUENCES FROM %I"
+        ),
+        "functions": (
+            "ALTER DEFAULT PRIVILEGES FOR ROLE %I IN SCHEMA customer_paper "
+            "REVOKE ALL ON FUNCTIONS FROM %I"
+        ),
+        "public_tables": (
+            "ALTER DEFAULT PRIVILEGES FOR ROLE %I IN SCHEMA customer_paper "
+            "REVOKE ALL ON TABLES FROM PUBLIC"
+        ),
+        "public_sequences": (
+            "ALTER DEFAULT PRIVILEGES FOR ROLE %I IN SCHEMA customer_paper "
+            "REVOKE ALL ON SEQUENCES FROM PUBLIC"
+        ),
+    }
+    for template in default_acl_templates.values():
+        assert template in source
+
+    dsn = os.environ["ATLAS_POSTGRES_URL"].replace(
+        "postgresql+asyncpg://", "postgresql://", 1
+    )
+    suffix = uuid.uuid4().hex[:12]
+    owner_role = f"atlas_acl_owner_{suffix}"
+    restricted_role = f"atlas_acl_service_{suffix}"
+    probe_role = f"atlas_acl_probe_{suffix}"
+    schema_name = f"atlas_acl_{suffix}"
+    quoted_schema = '"' + schema_name + '"'
+
+    async def run():
+        connection = await asyncpg.connect(dsn)
+        transaction = connection.transaction()
+        await transaction.start()
+        try:
+            await connection.execute(f'CREATE ROLE "{owner_role}" NOLOGIN')
+            await connection.execute(f'CREATE ROLE "{restricted_role}" NOLOGIN')
+            await connection.execute(f'CREATE ROLE "{probe_role}" NOLOGIN')
+            await connection.execute(
+                f'CREATE SCHEMA {quoted_schema} AUTHORIZATION "{owner_role}"'
+            )
+            await connection.execute(
+                f'GRANT USAGE ON SCHEMA {quoted_schema} TO "{restricted_role}", "{probe_role}"'
+            )
+
+            # Reproduce the stale defaults the migration is designed to remove.
+            await connection.execute(
+                f'ALTER DEFAULT PRIVILEGES FOR ROLE "{owner_role}" IN SCHEMA {quoted_schema} '
+                f'GRANT SELECT ON TABLES TO "{restricted_role}"'
+            )
+            await connection.execute(
+                f'ALTER DEFAULT PRIVILEGES FOR ROLE "{owner_role}" IN SCHEMA {quoted_schema} '
+                f'GRANT USAGE, SELECT ON SEQUENCES TO "{restricted_role}"'
+            )
+            await connection.execute(
+                f'ALTER DEFAULT PRIVILEGES FOR ROLE "{owner_role}" IN SCHEMA {quoted_schema} '
+                f'GRANT EXECUTE ON FUNCTIONS TO "{restricted_role}"'
+            )
+            await connection.execute(
+                f'ALTER DEFAULT PRIVILEGES FOR ROLE "{owner_role}" IN SCHEMA {quoted_schema} '
+                'GRANT SELECT ON TABLES TO PUBLIC'
+            )
+            await connection.execute(
+                f'ALTER DEFAULT PRIVILEGES FOR ROLE "{owner_role}" IN SCHEMA {quoted_schema} '
+                'GRANT USAGE, SELECT ON SEQUENCES TO PUBLIC'
+            )
+
+            # Materialize one object of each type before the repair to prove the
+            # deliberately unsafe defaults are active in this isolated schema.
+            await connection.execute(f'SET ROLE "{owner_role}"')
+            await connection.execute(f"CREATE TABLE {quoted_schema}.before_acl(id bigint)")
+            await connection.execute(f"CREATE SEQUENCE {quoted_schema}.before_acl_seq")
+            await connection.execute(
+                f"CREATE FUNCTION {quoted_schema}.before_acl_fn() RETURNS integer "
+                "LANGUAGE sql IMMUTABLE AS 'SELECT 1'"
+            )
+            await connection.execute("RESET ROLE")
+            assert await connection.fetchval(
+                "SELECT has_table_privilege($1, $2, 'SELECT')",
+                restricted_role, f"{schema_name}.before_acl"
+            )
+            assert await connection.fetchval(
+                "SELECT has_table_privilege($1, $2, 'SELECT')",
+                probe_role, f"{schema_name}.before_acl"
+            )
+            assert await connection.fetchval(
+                "SELECT has_sequence_privilege($1, $2, 'USAGE')",
+                restricted_role, f"{schema_name}.before_acl_seq"
+            )
+            assert await connection.fetchval(
+                "SELECT has_function_privilege($1, $2, 'EXECUTE')",
+                restricted_role, f"{schema_name}.before_acl_fn()"
+            )
+
+            # Execute the exact ALTER DEFAULT PRIVILEGES templates found in each
+            # production schema path, retargeting only the disposable schema/roles.
+            for key, template in default_acl_templates.items():
+                rendered_template = template.replace("customer_paper", schema_name)
+                if key.startswith("public_"):
+                    statement = await connection.fetchval(
+                        "SELECT format($1::text, $2::text)",
+                        rendered_template, owner_role
+                    )
+                else:
+                    statement = await connection.fetchval(
+                        "SELECT format($1::text, $2::text, $3::text)",
+                        rendered_template, owner_role, restricted_role
+                    )
+                await connection.execute(statement)
+
+            # Objects created after the repair must not inherit the old service or
+            # PUBLIC grants. Create them as the same owner that owns the schema.
+            await connection.execute(f'SET ROLE "{owner_role}"')
+            await connection.execute(f"CREATE TABLE {quoted_schema}.after_acl(id bigint)")
+            await connection.execute(f"CREATE SEQUENCE {quoted_schema}.after_acl_seq")
+            await connection.execute(
+                f"CREATE FUNCTION {quoted_schema}.after_acl_fn() RETURNS integer "
+                "LANGUAGE sql IMMUTABLE AS 'SELECT 1'"
+            )
+            await connection.execute("RESET ROLE")
+
+            for grantee in (restricted_role, probe_role):
+                assert not await connection.fetchval(
+                    "SELECT has_table_privilege($1, $2, 'SELECT')",
+                    grantee, f"{schema_name}.after_acl"
+                )
+            assert not await connection.fetchval(
+                "SELECT has_sequence_privilege($1, $2, 'USAGE')",
+                restricted_role, f"{schema_name}.after_acl_seq"
+            )
+            assert not await connection.fetchval(
+                "SELECT has_function_privilege($1, $2, 'EXECUTE')",
+                restricted_role, f"{schema_name}.after_acl_fn()"
+            )
+        finally:
+            await transaction.rollback()
+            await connection.close()
+
+    asyncio.run(run())
+
+
 def test_existing_paper_identity_sequence_is_resynced_above_all_tenant_tables():
     sources = (
         Path("scripts/customer_paper_ledger_schema.sql").read_text(encoding="utf-8"),
