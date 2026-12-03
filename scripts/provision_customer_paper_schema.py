@@ -62,10 +62,16 @@ SELECT current_database() || '|' || current_user || '|' ||
 ROLE_EXISTS_SQL = "SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname='atlas_customer_paper')::text;"
 ROLE_LOGIN_SQL = "SELECT COALESCE((SELECT rolcanlogin FROM pg_roles WHERE rolname='atlas_customer_paper'), false)::text;"
 SCHEMA_EXISTS_SQL = "SELECT (to_regnamespace('customer_paper') IS NOT NULL)::text;"
+DATABASE_CONNECT_SQL = "SELECT has_database_privilege('atlas_customer_paper', 'postgres', 'CONNECT')::text;"
 
 
 def _role_login_verified(readback: str) -> bool:
     """Accept only an explicit PostgreSQL true value from the role read-back."""
+    return str(readback or "").strip().lower() in {"t", "true"}
+
+
+def _role_connect_verified(readback: str) -> bool:
+    """Accept only an explicit PostgreSQL true value for database CONNECT."""
     return str(readback or "").strip().lower() in {"t", "true"}
 
 
@@ -177,6 +183,7 @@ BEGIN
     EXECUTE 'GRANT USAGE ON ALL SEQUENCES IN SCHEMA customer_paper TO atlas_customer_paper';
 END
 $repair_paper_schema_acl$;
+GRANT CONNECT ON DATABASE postgres TO atlas_customer_paper;
 COMMIT;
 """
 
@@ -558,18 +565,23 @@ def main() -> int:
                 if already_login:
                     if can_manage_roles.strip().lower() not in {"true", "t"}:
                         raise RuntimeError("Refusing ACL repair: current database role lacks CREATEROLE/SUPERUSER authority")
+                    grant_authority = _psql(env, "-c", ROLE_GRANT_AUTHORITY_SQL).strip().lower()
+                    if grant_authority not in {"true", "t"}:
+                        raise RuntimeError("Refusing ACL repair: current database role cannot grant database CONNECT")
                     # Repair an activated role in place; preserve its current password and
-                    # Secret Manager URL; reset public access and restore paper-schema allowlists.
+                    # Secret Manager URL; restore schema grants and the database CONNECT privilege.
                     _run_role_acl_repair(env, Path(temporary))
                     repaired_identity = _psql(env, "-c", IDENTITY_SQL).split("|")
                     login_verified = _role_login_verified(_psql(env, "-c", ROLE_LOGIN_SQL))
+                    connect_verified = _role_connect_verified(_psql(env, "-c", DATABASE_CONNECT_SQL))
                     if (
                         len(repaired_identity) != 7
                         or repaired_identity[5].strip().lower() not in {"true", "t"}
                         or not login_verified
+                        or not connect_verified
                     ):
-                        raise RuntimeError("Existing paper role ACL repair did not pass safe-attribute and LOGIN read-back verification; keep paper trading disabled")
-                    print("PASS: existing paper role retains LOGIN and its password; public ACLs were cleared and paper grants restored.")
+                        raise RuntimeError("Existing paper role ACL repair did not pass safe-attribute, LOGIN and database CONNECT read-back verification; keep paper trading disabled")
+                    print("PASS: existing paper role retains LOGIN and its password; schema grants and database CONNECT were repaired and verified.")
                     print("No connection URI was written or rotated. Existing Secret Manager credentials remain unchanged.")
                     return 0
             if can_manage_roles.strip().lower() not in {"true", "t"}:
@@ -620,10 +632,12 @@ def main() -> int:
                 role_file_path.unlink(missing_ok=True)
             verify_role = _psql(env, "-c", IDENTITY_SQL).split("|")
             login_verified = _role_login_verified(_psql(env, "-c", ROLE_LOGIN_SQL))
+            connect_verified = _role_connect_verified(_psql(env, "-c", DATABASE_CONNECT_SQL))
             if (
                 len(verify_role) != 7
                 or verify_role[5].strip().lower() not in {"true", "t"}
                 or not login_verified
+                or not connect_verified
             ):
                 raise RuntimeError("Role creation may have committed but safe-attribute or LOGIN read-back verification failed; preserve the protected URL file, inspect manually, and keep the feature disabled")
             print("PASS: least-privilege atlas_customer_paper login created and verified.")
