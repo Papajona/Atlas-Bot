@@ -41,6 +41,8 @@ def test_paper_staging_browser_assets_are_same_origin_and_cache_restricted():
     assert "sessionVersion" in script.text
     assert "revokeSessionToken" in script.text
     assert "error.paperGate === true" in script.text
+    assert "payload.detail || payload.message || payload.reason" in script.text
+    assert 'setNotice("auth-message", error.message, "error")' in script.text
     assert "error.status === 409 || error.status === 503" not in script.text
     assert '$("email").value = ""' in script.text
     assert '$("password").value = ""' in script.text
