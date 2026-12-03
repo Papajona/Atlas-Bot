@@ -1383,7 +1383,10 @@ def test_existing_customer_maps_paper_ledger_outage_to_service_unavailable(monke
         asyncio.run(paper_staging.get_existing_customer("Bearer verified-token"))
 
     assert exc.value.status_code == 503
-    assert "temporarily unavailable" in str(exc.value.detail)
+    assert exc.value.detail == (
+        "Customer paper identity service is blocked by preflight: "
+        "PAPER_LEDGER_NOT_READY"
+    )
 
 def test_primary_reader_preflight_distinguishes_database_outage(monkeypatch):
     class BrokenEngine:
