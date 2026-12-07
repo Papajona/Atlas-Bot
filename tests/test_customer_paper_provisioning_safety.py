@@ -1466,6 +1466,11 @@ def test_existing_paper_identity_sequence_is_resynced_above_all_tenant_tables():
         assert "FROM customer_paper.identities_customer_id_seq" in sync
         assert "CASE WHEN is_called THEN last_value ELSE last_value - 1 END" in sync
         assert "LOCK TABLE customer_paper.identities IN ACCESS EXCLUSIVE MODE" in sync
+        assert "NO FORCE ROW LEVEL SECURITY" in sync
+        assert "FORCE ROW LEVEL SECURITY" in sync
+        assert "caller_is_superuser" in sync
+        assert "refusing an RLS-filtered tenant scan" in sync
+        assert "LOCK TABLE customer_paper.accounts," in sync
         assert "PERFORM setval(" in sync
         assert "'customer_paper.identities_customer_id_seq'::regclass" in sync
         assert "next_customer_id" in sync
@@ -1488,7 +1493,7 @@ def test_existing_paper_identity_sequence_is_resynced_above_all_tenant_tables():
     ],
 )
 def test_identity_sequence_sync_executes_against_order_only_legacy_tenant(schema_path):
-    """Execute each real sequence-sync DO block and prove a new user gets a higher tenant ID."""
+    """Execute production sequence repair twice as a non-BYPASSRLS owner under FORCE RLS."""
     import asyncio
     import uuid
 
@@ -1501,11 +1506,15 @@ def test_identity_sequence_sync_executes_against_order_only_legacy_tenant(schema
     assert source.count(marker) == 1
     sync_block = marker + source.split(marker, 1)[1].split(terminator, 1)[0] + terminator
     assert "LOCK TABLE customer_paper.identities IN ACCESS EXCLUSIVE MODE" in sync_block
+    assert "NO FORCE ROW LEVEL SECURITY" in sync_block
+    assert "FORCE ROW LEVEL SECURITY" in sync_block
 
     dsn = os.environ["ATLAS_POSTGRES_URL"].replace(
         "postgresql+asyncpg://", "postgresql://", 1
     )
     schema_name = f"atlas_identity_sync_{uuid.uuid4().hex[:12]}"
+    owner_role = f"atlas_seq_owner_{uuid.uuid4().hex[:12]}"
+    runtime_role = f"atlas_seq_runtime_{uuid.uuid4().hex[:12]}"
     quoted_schema = '"' + schema_name + '"'
     sequence_regclass = f'"{schema_name}".identities_customer_id_seq'
     tenant_tables = (
@@ -1519,13 +1528,28 @@ def test_identity_sequence_sync_executes_against_order_only_legacy_tenant(schema
         "equity_snapshots",
         "workspace_preferences",
     )
+    all_tables = (*tenant_tables, "identities")
 
     async def run():
         connection = await asyncpg.connect(dsn)
         transaction = connection.transaction()
         await transaction.start()
         try:
-            await connection.execute(f"CREATE SCHEMA {quoted_schema}")
+            # The actual schema/table owner is deliberately neither superuser nor
+            # BYPASSRLS. Runtime-only policies plus FORCE RLS hide legacy rows from
+            # this owner unless the production sync correctly removes FORCE briefly.
+            await connection.execute(
+                f"CREATE ROLE {owner_role} NOLOGIN NOINHERIT NOSUPERUSER NOBYPASSRLS"
+            )
+            await connection.execute(
+                f"CREATE ROLE {runtime_role} NOLOGIN NOINHERIT NOSUPERUSER NOBYPASSRLS"
+            )
+            await connection.execute(
+                f"CREATE SCHEMA {quoted_schema} AUTHORIZATION {owner_role}"
+            )
+            await connection.execute(f"GRANT USAGE ON SCHEMA {quoted_schema} TO {runtime_role}")
+            await connection.execute(f"SET ROLE {owner_role}")
+
             for table in tenant_tables:
                 await connection.execute(
                     f"CREATE TABLE {quoted_schema}.\"{table}\" (customer_id bigint NOT NULL)"
@@ -1539,10 +1563,32 @@ def test_identity_sequence_sync_executes_against_order_only_legacy_tenant(schema
                 )
                 """
             )
+            for table in all_tables:
+                await connection.execute(
+                    f"ALTER TABLE {quoted_schema}.\"{table}\" ENABLE ROW LEVEL SECURITY"
+                )
+                await connection.execute(
+                    f"ALTER TABLE {quoted_schema}.\"{table}\" FORCE ROW LEVEL SECURITY"
+                )
+                await connection.execute(
+                    f"""
+                    CREATE POLICY runtime_only ON {quoted_schema}.\"{table}\"
+                    FOR ALL TO {runtime_role}
+                    USING (false) WITH CHECK (false)
+                    """
+                )
+            await connection.execute("RESET ROLE")
 
-            # A legacy tenant has order rows but no account row. Its numeric ID
-            # overlaps the new Auth identity namespace unless the sequence repair
-            # considers orders independently of accounts.
+            role_flags = await connection.fetchrow(
+                "SELECT rolsuper, rolbypassrls FROM pg_roles WHERE rolname = $1",
+                owner_role,
+            )
+            assert role_flags is not None
+            assert role_flags["rolsuper"] is False
+            assert role_flags["rolbypassrls"] is False
+
+            # An orders-only legacy tenant has no account row, while the existing
+            # identity sequence is deliberately rewound below that tenant ID.
             legacy_customer_id = 8100000000000009000
             existing_identity_id = await connection.fetchval(
                 f"INSERT INTO {quoted_schema}.identities(auth_user_id) "
@@ -1553,23 +1599,44 @@ def test_identity_sequence_sync_executes_against_order_only_legacy_tenant(schema
                 f"INSERT INTO {quoted_schema}.orders(customer_id) VALUES ($1)",
                 legacy_customer_id,
             )
-            account_rows = await connection.fetchval(
+            assert await connection.fetchval(
                 f"SELECT count(*) FROM {quoted_schema}.accounts"
-            )
-            assert account_rows == 0
+            ) == 0
             assert existing_identity_id < legacy_customer_id
-
-            # Rewind an already-existing sequence to mimic a previously
-            # provisioned schema whose identity sequence predates legacy orders.
             await connection.fetchval(
                 f"SELECT setval('{sequence_regclass}'::regclass, "
                 "8100000000000000000, false)"
             )
 
-            # Retarget only the schema identifier; execute the exact production
-            # DO block as committed in each of the three SQL entry points.
-            executable = sync_block.replace("customer_paper.", f'"{schema_name}".')
+            # Retarget the production block's schema references and namespace
+            # lookup, but leave its SQL logic unchanged.
+            executable = (
+                sync_block
+                .replace("customer_paper.", f'"{schema_name}".')
+                .replace("'customer_paper'", f"'{schema_name}'")
+            )
+
+            await connection.execute(f"SET ROLE {owner_role}")
+            assert await connection.fetchval(
+                f"SELECT count(*) FROM {quoted_schema}.orders"
+            ) == 0, "FORCE RLS must hide the legacy order row from its non-bypass owner"
             await connection.execute(executable)
+            assert await connection.fetchval(
+                f"SELECT count(*) FROM {quoted_schema}.orders"
+            ) == 0, "the sync must restore FORCE RLS after its privileged owner scan"
+            assert await connection.fetchval(
+                """
+                SELECT count(*)
+                  FROM pg_class c
+                  JOIN pg_namespace n ON n.oid = c.relnamespace
+                 WHERE n.nspname = $1
+                   AND c.relname = ANY($2::text[])
+                   AND c.relforcerowsecurity
+                """,
+                schema_name,
+                list(all_tables),
+            ) == len(all_tables)
+            await connection.execute("RESET ROLE")
 
             new_identity_id = await connection.fetchval(
                 f"INSERT INTO {quoted_schema}.identities(auth_user_id) "
@@ -1579,15 +1646,24 @@ def test_identity_sequence_sync_executes_against_order_only_legacy_tenant(schema
             assert new_identity_id > legacy_customer_id
             assert new_identity_id > existing_identity_id
 
-            # Simulate a later schema re-run after another legacy order tenant is
-            # discovered. Re-executing the production sync block must move nextval
-            # above that newly observed tenant instead of becoming a no-op.
+            # A later schema re-run discovers another order-only legacy tenant.
+            # The same production block must see it despite FORCE RLS and move
+            # nextval above it without permanently relaxing any policy.
             second_legacy_customer_id = new_identity_id + 500
             await connection.execute(
                 f"INSERT INTO {quoted_schema}.orders(customer_id) VALUES ($1)",
                 second_legacy_customer_id,
             )
+            await connection.execute(f"SET ROLE {owner_role}")
+            assert await connection.fetchval(
+                f"SELECT count(*) FROM {quoted_schema}.orders"
+            ) == 0, "the second legacy row must also be hidden by FORCE RLS"
             await connection.execute(executable)
+            assert await connection.fetchval(
+                f"SELECT count(*) FROM {quoted_schema}.orders"
+            ) == 0, "FORCE RLS must remain in place after the repeated repair"
+            await connection.execute("RESET ROLE")
+
             rerun_identity_id = await connection.fetchval(
                 f"INSERT INTO {quoted_schema}.identities(auth_user_id) "
                 "VALUES ($1) RETURNING customer_id",
