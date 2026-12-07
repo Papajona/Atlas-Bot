@@ -309,10 +309,70 @@ DECLARE
     identity_max bigint;
     sequence_high_water bigint;
     next_customer_id bigint;
+    relation_row record;
+    tenant_table_name text;
+    caller_is_superuser boolean := false;
+    forced_tables text[] := ARRAY[]::text[];
 BEGIN
-    -- Serialize provisioning with Auth-backed identity inserts. Otherwise a
-    -- concurrent nextval/INSERT could be interleaved with setval and be reused.
+    -- Serialize identity allocation and freeze tenant-ID writes while the maximum
+    -- is calculated. SHARE blocks DML but keeps ordinary readers available.
     LOCK TABLE customer_paper.identities IN ACCESS EXCLUSIVE MODE;
+    LOCK TABLE customer_paper.accounts,
+               customer_paper.equity_snapshots,
+               customer_paper.fills,
+               customer_paper.journal_lines,
+               customer_paper.journals,
+               customer_paper.order_events,
+               customer_paper.orders,
+               customer_paper.position_events,
+               customer_paper.workspace_preferences
+        IN SHARE MODE;
+
+    SELECT rolsuper
+      INTO caller_is_superuser
+      FROM pg_roles
+     WHERE rolname = current_user;
+
+    -- FORCE ROW LEVEL SECURITY also filters a table's non-BYPASSRLS owner.
+    -- Temporarily remove FORCE (not ENABLE) so the owner can see every tenant
+    -- row for collision repair. Locks above keep these relations stable until
+    -- the original FORCE state is restored in this same transaction.
+    FOR relation_row IN
+        SELECT expected.table_name,
+               c.oid AS relation_oid,
+               c.relforcerowsecurity,
+               pg_get_userbyid(c.relowner) AS table_owner
+          FROM unnest(ARRAY[
+              'accounts', 'equity_snapshots', 'fills', 'identities',
+              'journal_lines', 'journals', 'order_events', 'orders',
+              'position_events', 'workspace_preferences'
+          ]::text[]) AS expected(table_name)
+          LEFT JOIN pg_namespace n ON n.nspname = 'customer_paper'
+          LEFT JOIN pg_class c
+            ON c.relnamespace = n.oid
+           AND c.relname = expected.table_name
+           AND c.relkind IN ('r', 'p')
+         ORDER BY expected.table_name
+    LOOP
+        IF relation_row.relation_oid IS NULL THEN
+            RAISE EXCEPTION
+                'customer_paper.% is missing; refusing incomplete identity sequence repair',
+                relation_row.table_name;
+        END IF;
+        IF relation_row.table_owner <> current_user
+           AND NOT COALESCE(caller_is_superuser, false) THEN
+            RAISE EXCEPTION
+                'identity sequence repair must run as owner of customer_paper.% (current role: %); refusing an RLS-filtered tenant scan',
+                relation_row.table_name, current_user;
+        END IF;
+        IF relation_row.relforcerowsecurity THEN
+            EXECUTE format(
+                'ALTER TABLE customer_paper.%I NO FORCE ROW LEVEL SECURITY',
+                relation_row.table_name
+            );
+            forced_tables := array_append(forced_tables, relation_row.table_name);
+        END IF;
+    END LOOP;
 
     SELECT GREATEST(
         COALESCE((SELECT MAX(customer_id) FROM customer_paper.accounts), 0),
@@ -330,6 +390,15 @@ BEGIN
     SELECT COALESCE(MAX(customer_id), 0)
       INTO identity_max
       FROM customer_paper.identities;
+
+    -- Restore exactly the tables that were FORCE RLS before the scan. RLS remains
+    -- ENABLED throughout; the temporary owner exemption is never committed alone.
+    FOREACH tenant_table_name IN ARRAY forced_tables LOOP
+        EXECUTE format(
+            'ALTER TABLE customer_paper.%I FORCE ROW LEVEL SECURITY',
+            tenant_table_name
+        );
+    END LOOP;
 
     SELECT CASE WHEN is_called THEN last_value ELSE last_value - 1 END
       INTO sequence_high_water
