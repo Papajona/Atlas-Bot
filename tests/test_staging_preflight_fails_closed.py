@@ -21,7 +21,7 @@ def test_staging_identity_preflight_fails_closed_on_rls_migration_blockers():
     assert "to_jsonb(m) ? 'set_option'" in workflow
     assert "if any(int(v) for v in (other_schema, unexpected_tables, public_sequences, callable_definers, owned_tables)):" in workflow
     assert "primary runtime role can access non-allowlisted objects or owns public tables" in workflow
-    assert 'print(f"PASS: primary identity {role} is read-only, non-owner/non-admin, and can access only customer_profiles/app_state.' in workflow
+    assert 'print(f"PASS: primary identity {role} is read-only, non-owner/non-admin, and can read only app_state. customer_profiles access is not granted;' in workflow
 
 
 def test_staging_preflight_allows_same_project_and_still_binds_database_host():

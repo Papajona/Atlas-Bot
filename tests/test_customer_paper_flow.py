@@ -839,10 +839,12 @@ def test_pending_order_reader_exposes_market_identity_and_immutable_metadata():
     end = source.index("\n\nasync def ", start)
     block = source[start:end]
     assert "o.client_order_id, o.venue, o.market_type, o.symbol, o.side" in block
-    assert "o.quantity, o.metadata_json" in block
+    assert "o.order_type, o.limit_price, o.quantity, o.metadata_json" in block
     assert '"order_id": str(row["order_id"])' in block
     assert '"venue": str(row["venue"]).lower()' in block
     assert '"market_type": str(row["market_type"])' in block
+    assert '"order_type": str(row["order_type"])' in block
+    assert '"limit_price": (' in block
     assert '"metadata": metadata' in block
 
 
@@ -939,7 +941,7 @@ def test_manual_paper_sell_recovery_caps_against_the_order_venue():
 def test_paper_fill_money_fields_round_conservatively_to_numeric_38_18(monkeypatch):
     import app.customer_paper_flow as flow
 
-    monkeypatch.setattr(settings, "research_taker_bps", 10)
+    monkeypatch.setattr(settings, "customer_paper_spot_taker_bps", 10)
     monkeypatch.setattr(settings, "research_slippage_bps", 0)
     market = {
         "ask": Decimal("100.0000000000000000009"),
@@ -967,7 +969,7 @@ def test_fractional_paper_fill_at_supported_quantity_uses_rounded_money_values(m
     """Regression for a realistic 18-place quantity paired with a non-round quote."""
     import app.customer_paper_flow as flow
 
-    monkeypatch.setattr(settings, "research_taker_bps", 10)
+    monkeypatch.setattr(settings, "customer_paper_spot_taker_bps", 10)
     monkeypatch.setattr(settings, "research_slippage_bps", 0)
     market = {
         "ask": Decimal("123.4567891234567891234"),
@@ -1145,7 +1147,7 @@ def test_conservative_buy_sizing_price_matches_actual_paper_fill_price(monkeypat
     import app.customer_paper_flow as flow
 
     monkeypatch.setattr(settings, "research_slippage_bps", 37)
-    monkeypatch.setattr(settings, "research_taker_bps", 10)
+    monkeypatch.setattr(settings, "customer_paper_spot_taker_bps", 10)
     context = {
         "ask": "120.123456789012345678",
         "bid": "120.0",
@@ -1183,7 +1185,7 @@ def test_customer_paper_buy_fill_enforces_shared_group_cap_at_actual_price(monke
     monkeypatch.setattr(settings, "paper_max_bar_volume_participation", 0.01)
     monkeypatch.setattr(settings, "correlation_group_cap_usd", 50.0)
     monkeypatch.setattr(settings, "research_slippage_bps", 0)
-    monkeypatch.setattr(settings, "research_taker_bps", 0)
+    monkeypatch.setattr(settings, "customer_paper_spot_taker_bps", 0)
     # This test isolates the fill-time exposure gate; same-day entry discipline is
     # exercised by separate tests and should not block the two pending intents here.
     monkeypatch.setattr(settings, "discipline_enabled", False)
@@ -2049,3 +2051,14 @@ def test_calibrated_customer_protective_exit_defers_remainder_without_expiring(m
     assert captured["execution_model"]["deferred_quantity"] == "1.5"
     assert captured["execution_model"]["cancelled_quantity"] == "0"
     assert captured["execution_model"]["full_fill"] is False
+
+
+
+def test_customer_paper_uses_separate_spot_fee_default_and_labels_it_unverified():
+    import app.customer_paper_flow as flow
+
+    assert settings.__class__.model_fields["customer_paper_spot_taker_bps"].default == 10.0
+    fee_bps, slippage_bps, status = flow._cost_inputs()
+    assert fee_bps == Decimal("10.0")
+    assert slippage_bps == Decimal(str(settings.research_slippage_bps))
+    assert status == "UNVERIFIED_DEFAULT_ASSUMPTIONS"

@@ -230,6 +230,196 @@ CREATE TABLE IF NOT EXISTS customer_paper.position_events (
     UNIQUE (customer_id, reversal_of_fill_id)
 );
 
+-- Customer equity samples are recorded only when the paper portfolio can be
+-- valued from cash with no open positions. Unknown/unmarked positions produce no sample.
+CREATE TABLE IF NOT EXISTS customer_paper.equity_snapshots (
+    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    customer_id bigint NOT NULL CHECK (customer_id > 0),
+    bucket_at timestamptz NOT NULL,
+    observed_at timestamptz NOT NULL DEFAULT now(),
+    equity numeric(38,18) NOT NULL CHECK (equity >= 0),
+    cash_equity numeric(38,18),
+    currency varchar(12) NOT NULL CHECK (currency = 'USDT'),
+    valuation_source varchar(40) NOT NULL CHECK (valuation_source = 'PAPER_LEDGER_CASH_ONLY'),
+    UNIQUE (customer_id, bucket_at)
+);
+CREATE INDEX IF NOT EXISTS ix_customer_paper_equity_customer_observed
+    ON customer_paper.equity_snapshots (customer_id, observed_at);
+
+-- These are display-only values. Execution, risk, funding and security policies
+-- are deliberately excluded from this customer preference record.
+CREATE TABLE IF NOT EXISTS customer_paper.workspace_preferences (
+    customer_id bigint PRIMARY KEY CHECK (customer_id > 0),
+    reduce_motion boolean NOT NULL DEFAULT false,
+    compact_markets boolean NOT NULL DEFAULT false,
+    touch_feedback boolean NOT NULL DEFAULT true,
+    mobile_default_timeframe_days integer NOT NULL DEFAULT 30
+        CHECK (mobile_default_timeframe_days IN (7, 30)),
+    mobile_chart_crosshair_enabled boolean NOT NULL DEFAULT true,
+    updated_at timestamptz NOT NULL DEFAULT now()
+);
+
+-- Auth identities used by the paper-only staging service are deliberately
+-- isolated from public.customer_profiles. Start above every customer_id already
+-- present in this paper ledger, so old test tenants can never collide.
+DO $atlas_paper_identity_range$
+DECLARE
+    existing_max bigint;
+BEGIN
+    -- This is a creation-time collision guard, not a steady-state constraint:
+    -- once the identity table exists, its allocated IDs may legitimately have
+    -- paper accounts above this boundary on a later idempotent provision run.
+    IF to_regclass('customer_paper.identities') IS NULL THEN
+        -- Every customer-owned table must participate in collision detection.
+        -- Orders are intentionally checked independently of accounts: legacy or
+        -- partially repaired tenants may still have order rows without an account row.
+        SELECT GREATEST(
+            COALESCE((SELECT MAX(customer_id) FROM customer_paper.accounts), 0),
+            COALESCE((SELECT MAX(customer_id) FROM customer_paper.journals), 0),
+            COALESCE((SELECT MAX(customer_id) FROM customer_paper.journal_lines), 0),
+            COALESCE((SELECT MAX(customer_id) FROM customer_paper.orders), 0),
+            COALESCE((SELECT MAX(customer_id) FROM customer_paper.fills), 0),
+            COALESCE((SELECT MAX(customer_id) FROM customer_paper.order_events), 0),
+            COALESCE((SELECT MAX(customer_id) FROM customer_paper.position_events), 0),
+            COALESCE((SELECT MAX(customer_id) FROM customer_paper.equity_snapshots), 0),
+            COALESCE((SELECT MAX(customer_id) FROM customer_paper.workspace_preferences), 0)
+        )
+          INTO existing_max;
+        IF existing_max >= 8100000000000000000 THEN
+            RAISE EXCEPTION
+                'paper identity ID range is not above existing customer IDs; refusing to create identity mapping table';
+        END IF;
+    END IF;
+END
+$atlas_paper_identity_range$;
+
+CREATE TABLE IF NOT EXISTS customer_paper.identities (
+    customer_id bigint GENERATED ALWAYS AS IDENTITY
+        (START WITH 8100000000000000000 INCREMENT BY 1) PRIMARY KEY,
+    auth_user_id uuid NOT NULL UNIQUE,
+    created_at timestamptz NOT NULL DEFAULT now()
+);
+
+-- Keep the next Auth-backed paper tenant ID above every existing tenant, even
+-- when identities was created by an earlier operator run. This repairs a stale
+-- sequence before any newly confirmed user can receive a numeric paper ID.
+DO $atlas_paper_identity_sequence_sync$
+DECLARE
+    legacy_tenant_max bigint;
+    identity_max bigint;
+    sequence_high_water bigint;
+    next_customer_id bigint;
+    relation_row record;
+    tenant_table_name text;
+    caller_is_superuser boolean := false;
+    forced_tables text[] := ARRAY[]::text[];
+BEGIN
+    -- Serialize identity allocation and freeze tenant-ID writes while the maximum
+    -- is calculated. SHARE blocks DML but keeps ordinary readers available.
+    LOCK TABLE customer_paper.identities IN ACCESS EXCLUSIVE MODE;
+    LOCK TABLE customer_paper.accounts,
+               customer_paper.equity_snapshots,
+               customer_paper.fills,
+               customer_paper.journal_lines,
+               customer_paper.journals,
+               customer_paper.order_events,
+               customer_paper.orders,
+               customer_paper.position_events,
+               customer_paper.workspace_preferences
+        IN SHARE MODE;
+
+    SELECT rolsuper
+      INTO caller_is_superuser
+      FROM pg_roles
+     WHERE rolname = current_user;
+
+    -- FORCE ROW LEVEL SECURITY also filters a table's non-BYPASSRLS owner.
+    -- Temporarily remove FORCE (not ENABLE) so the owner can see every tenant
+    -- row for collision repair. Locks above keep these relations stable until
+    -- the original FORCE state is restored in this same transaction.
+    FOR relation_row IN
+        SELECT expected.table_name,
+               c.oid AS relation_oid,
+               c.relforcerowsecurity,
+               pg_get_userbyid(c.relowner) AS table_owner
+          FROM unnest(ARRAY[
+              'accounts', 'equity_snapshots', 'fills', 'identities',
+              'journal_lines', 'journals', 'order_events', 'orders',
+              'position_events', 'workspace_preferences'
+          ]::text[]) AS expected(table_name)
+          LEFT JOIN pg_namespace n ON n.nspname = 'customer_paper'
+          LEFT JOIN pg_class c
+            ON c.relnamespace = n.oid
+           AND c.relname = expected.table_name
+           AND c.relkind IN ('r', 'p')
+         ORDER BY expected.table_name
+    LOOP
+        IF relation_row.relation_oid IS NULL THEN
+            RAISE EXCEPTION
+                'customer_paper.% is missing; refusing incomplete identity sequence repair',
+                relation_row.table_name;
+        END IF;
+        IF relation_row.table_owner <> current_user
+           AND NOT COALESCE(caller_is_superuser, false) THEN
+            RAISE EXCEPTION
+                'identity sequence repair must run as owner of customer_paper.% (current role: %); refusing an RLS-filtered tenant scan',
+                relation_row.table_name, current_user;
+        END IF;
+        IF relation_row.relforcerowsecurity THEN
+            EXECUTE format(
+                'ALTER TABLE customer_paper.%I NO FORCE ROW LEVEL SECURITY',
+                relation_row.table_name
+            );
+            forced_tables := array_append(forced_tables, relation_row.table_name);
+        END IF;
+    END LOOP;
+
+    SELECT GREATEST(
+        COALESCE((SELECT MAX(customer_id) FROM customer_paper.accounts), 0),
+        COALESCE((SELECT MAX(customer_id) FROM customer_paper.journals), 0),
+        COALESCE((SELECT MAX(customer_id) FROM customer_paper.journal_lines), 0),
+        COALESCE((SELECT MAX(customer_id) FROM customer_paper.orders), 0),
+        COALESCE((SELECT MAX(customer_id) FROM customer_paper.fills), 0),
+        COALESCE((SELECT MAX(customer_id) FROM customer_paper.order_events), 0),
+        COALESCE((SELECT MAX(customer_id) FROM customer_paper.position_events), 0),
+        COALESCE((SELECT MAX(customer_id) FROM customer_paper.equity_snapshots), 0),
+        COALESCE((SELECT MAX(customer_id) FROM customer_paper.workspace_preferences), 0)
+    )
+      INTO legacy_tenant_max;
+
+    SELECT COALESCE(MAX(customer_id), 0)
+      INTO identity_max
+      FROM customer_paper.identities;
+
+    -- Restore exactly the tables that were FORCE RLS before the scan. RLS remains
+    -- ENABLED throughout; the temporary owner exemption is never committed alone.
+    FOREACH tenant_table_name IN ARRAY forced_tables LOOP
+        EXECUTE format(
+            'ALTER TABLE customer_paper.%I FORCE ROW LEVEL SECURITY',
+            tenant_table_name
+        );
+    END LOOP;
+
+    SELECT CASE WHEN is_called THEN last_value ELSE last_value - 1 END
+      INTO sequence_high_water
+      FROM customer_paper.identities_customer_id_seq;
+
+    IF GREATEST(legacy_tenant_max, identity_max, sequence_high_water) >= 9223372036854775807 THEN
+        RAISE EXCEPTION 'customer paper tenant ID space is exhausted; refusing to allocate another identity';
+    END IF;
+
+    next_customer_id := GREATEST(
+        legacy_tenant_max, identity_max, sequence_high_water
+    ) + 1;
+    PERFORM setval(
+        'customer_paper.identities_customer_id_seq'::regclass,
+        next_customer_id,
+        false
+    );
+END
+$atlas_paper_identity_sequence_sync$;
+
+
 -- Index the child-side columns of composite foreign keys. PostgreSQL does not
 -- create these automatically, and these access paths support order/journal/fill
 -- lookups and referenced-row maintenance without changing ledger semantics.
@@ -469,7 +659,7 @@ DO $paper_immutable_triggers$
 DECLARE table_name text;
 BEGIN
     FOREACH table_name IN ARRAY ARRAY[
-        'accounts','journals','journal_lines','orders','order_events','fills','position_events','market_bar_budgets','market_bar_allocations'
+        'accounts','journals','journal_lines','orders','order_events','fills','position_events','equity_snapshots','identities','market_bar_budgets','market_bar_allocations'
     ] LOOP
         EXECUTE format('DROP TRIGGER IF EXISTS trg_customer_paper_%I_immutable ON customer_paper.%I', table_name, table_name);
         EXECUTE format('CREATE TRIGGER trg_customer_paper_%I_immutable BEFORE UPDATE OR DELETE ON customer_paper.%I FOR EACH ROW EXECUTE FUNCTION customer_paper.reject_mutation()', table_name, table_name);
@@ -491,28 +681,97 @@ ALTER TABLE customer_paper.fills ENABLE ROW LEVEL SECURITY;
 ALTER TABLE customer_paper.fills FORCE ROW LEVEL SECURITY;
 ALTER TABLE customer_paper.position_events ENABLE ROW LEVEL SECURITY;
 ALTER TABLE customer_paper.position_events FORCE ROW LEVEL SECURITY;
+ALTER TABLE customer_paper.equity_snapshots ENABLE ROW LEVEL SECURITY;
+ALTER TABLE customer_paper.equity_snapshots FORCE ROW LEVEL SECURITY;
+ALTER TABLE customer_paper.workspace_preferences ENABLE ROW LEVEL SECURITY;
+ALTER TABLE customer_paper.workspace_preferences FORCE ROW LEVEL SECURITY;
+ALTER TABLE customer_paper.identities ENABLE ROW LEVEL SECURITY;
+ALTER TABLE customer_paper.identities FORCE ROW LEVEL SECURITY;
 ALTER TABLE customer_paper.market_bar_budgets ENABLE ROW LEVEL SECURITY;
 ALTER TABLE customer_paper.market_bar_budgets FORCE ROW LEVEL SECURITY;
 ALTER TABLE customer_paper.market_bar_allocations ENABLE ROW LEVEL SECURITY;
 ALTER TABLE customer_paper.market_bar_allocations FORCE ROW LEVEL SECURITY;
 
+REVOKE ALL PRIVILEGES ON SCHEMA customer_paper FROM PUBLIC;
 REVOKE ALL PRIVILEGES ON ALL TABLES IN SCHEMA customer_paper FROM PUBLIC;
 REVOKE ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA customer_paper FROM PUBLIC;
+ALTER DEFAULT PRIVILEGES IN SCHEMA customer_paper REVOKE ALL ON TABLES FROM PUBLIC;
+ALTER DEFAULT PRIVILEGES IN SCHEMA customer_paper REVOKE ALL ON SEQUENCES FROM PUBLIC;
+ALTER DEFAULT PRIVILEGES IN SCHEMA customer_paper REVOKE ALL ON FUNCTIONS FROM PUBLIC;
 DO $paper_grants$
 DECLARE
     role_name text := current_setting('app.paper_runtime_role', true);
     policy_table text;
+    restricted_role text;
+    relation_row record;
+    schema_owner text;
 BEGIN
-    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname='anon') THEN
-        EXECUTE 'REVOKE ALL ON SCHEMA customer_paper FROM anon';
-        EXECUTE 'REVOKE ALL ON ALL TABLES IN SCHEMA customer_paper FROM anon';
-        EXECUTE 'REVOKE ALL ON ALL SEQUENCES IN SCHEMA customer_paper FROM anon';
+    SELECT pg_get_userbyid(nspowner)
+      INTO schema_owner
+      FROM pg_namespace
+     WHERE nspname = 'customer_paper';
+    IF schema_owner IS NULL THEN
+        RAISE EXCEPTION 'customer_paper schema owner is missing; refusing ACL provisioning';
     END IF;
-    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname='authenticated') THEN
-        EXECUTE 'REVOKE ALL ON SCHEMA customer_paper FROM authenticated';
-        EXECUTE 'REVOKE ALL ON ALL TABLES IN SCHEMA customer_paper FROM authenticated';
-        EXECUTE 'REVOKE ALL ON ALL SEQUENCES IN SCHEMA customer_paper FROM authenticated';
+
+    -- Per-schema defaults cannot revoke globally inherited default ACLs. Fail closed
+    -- rather than create future objects that service/API identities could read.
+    IF EXISTS (
+        SELECT 1
+          FROM pg_default_acl d
+          CROSS JOIN LATERAL aclexplode(d.defaclacl) acl
+         WHERE d.defaclrole = (SELECT oid FROM pg_roles WHERE rolname = schema_owner)
+           AND d.defaclnamespace = 0
+           AND d.defaclobjtype IN ('r', 'S', 'f')
+           AND (
+                acl.grantee = 0
+                OR acl.grantee IN (
+                    SELECT oid FROM pg_roles
+                     WHERE rolname IN ('anon','authenticated','service_role','atlas_paper_reader')
+                )
+           )
+    ) THEN
+        RAISE EXCEPTION 'schema owner has global default ACLs for paper-restricted roles; remove those defaults safely before provisioning';
     END IF;
+
+    EXECUTE format('ALTER DEFAULT PRIVILEGES FOR ROLE %I IN SCHEMA customer_paper REVOKE ALL ON TABLES FROM PUBLIC', schema_owner);
+    EXECUTE format('ALTER DEFAULT PRIVILEGES FOR ROLE %I IN SCHEMA customer_paper REVOKE ALL ON SEQUENCES FROM PUBLIC', schema_owner);
+    EXECUTE format('ALTER DEFAULT PRIVILEGES FOR ROLE %I IN SCHEMA customer_paper REVOKE ALL ON FUNCTIONS FROM PUBLIC', schema_owner);
+    FOREACH restricted_role IN ARRAY ARRAY[
+        'anon', 'authenticated', 'service_role', 'atlas_paper_reader'
+    ] LOOP
+        IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = restricted_role) THEN
+            EXECUTE format('REVOKE ALL ON SCHEMA customer_paper FROM %I', restricted_role);
+            EXECUTE format('REVOKE ALL ON ALL TABLES IN SCHEMA customer_paper FROM %I', restricted_role);
+            EXECUTE format('REVOKE ALL ON ALL SEQUENCES IN SCHEMA customer_paper FROM %I', restricted_role);
+            EXECUTE format('REVOKE ALL ON ALL FUNCTIONS IN SCHEMA customer_paper FROM %I', restricted_role);
+            EXECUTE format('ALTER DEFAULT PRIVILEGES FOR ROLE %I IN SCHEMA customer_paper REVOKE ALL ON TABLES FROM %I', schema_owner, restricted_role);
+            EXECUTE format('ALTER DEFAULT PRIVILEGES FOR ROLE %I IN SCHEMA customer_paper REVOKE ALL ON SEQUENCES FROM %I', schema_owner, restricted_role);
+            EXECUTE format('ALTER DEFAULT PRIVILEGES FOR ROLE %I IN SCHEMA customer_paper REVOKE ALL ON FUNCTIONS FROM %I', schema_owner, restricted_role);
+            FOR relation_row IN
+                SELECT format('%I.%I', n.nspname, c.relname) AS qualified_name,
+                       string_agg(format('%I', a.attname), ', ' ORDER BY a.attnum) AS column_names
+                  FROM pg_class c
+                  JOIN pg_namespace n ON n.oid = c.relnamespace
+                  JOIN pg_attribute a ON a.attrelid = c.oid
+                 WHERE n.nspname = 'customer_paper'
+                   AND c.relkind IN ('r', 'p', 'v', 'f')
+                   AND a.attnum > 0
+                   AND NOT a.attisdropped
+                 GROUP BY n.nspname, c.relname
+            LOOP
+                EXECUTE format(
+                    'REVOKE ALL PRIVILEGES (%s) ON TABLE %s FROM %I',
+                    relation_row.column_names, relation_row.qualified_name, restricted_role
+                );
+            END LOOP;
+        END IF;
+    END LOOP;
+    -- Clear stale default privileges and grants from the runtime role before
+    -- restoring the explicitly reviewed object allowlist.
+    EXECUTE format('ALTER DEFAULT PRIVILEGES FOR ROLE %I IN SCHEMA customer_paper REVOKE ALL ON TABLES FROM %I', schema_owner, role_name);
+    EXECUTE format('ALTER DEFAULT PRIVILEGES FOR ROLE %I IN SCHEMA customer_paper REVOKE ALL ON SEQUENCES FROM %I', schema_owner, role_name);
+    EXECUTE format('ALTER DEFAULT PRIVILEGES FOR ROLE %I IN SCHEMA customer_paper REVOKE ALL ON FUNCTIONS FROM %I', schema_owner, role_name);
     -- Remove any stale grants from previous/manual provisioning before re-applying the least-privilege contract.
     EXECUTE format('REVOKE ALL ON SCHEMA customer_paper FROM %I', role_name);
     EXECUTE format('REVOKE ALL ON ALL TABLES IN SCHEMA customer_paper FROM %I', role_name);
@@ -521,15 +780,29 @@ BEGIN
     EXECUTE format('REVOKE ALL ON SCHEMA public FROM %I', role_name);
     EXECUTE format('GRANT USAGE ON SCHEMA customer_paper TO %I', role_name);
     FOREACH policy_table IN ARRAY ARRAY[
-        'accounts','journals','journal_lines','orders','order_events','fills','position_events'
+        'accounts','journals','journal_lines','orders','order_events','fills','position_events',
+        'equity_snapshots','workspace_preferences'
     ] LOOP
-        EXECUTE format('GRANT SELECT, INSERT ON customer_paper.%I TO %I', policy_table, role_name);
+        IF policy_table = 'workspace_preferences' THEN
+            EXECUTE format('GRANT SELECT, INSERT, UPDATE ON customer_paper.%I TO %I', policy_table, role_name);
+        ELSE
+            EXECUTE format('GRANT SELECT, INSERT ON customer_paper.%I TO %I', policy_table, role_name);
+        END IF;
         EXECUTE format('DROP POLICY IF EXISTS customer_paper_tenant ON customer_paper.%I', policy_table);
         EXECUTE format(
-            'CREATE POLICY customer_paper_tenant ON customer_paper.%I FOR ALL TO %I USING (customer_id = (SELECT NULLIF(current_setting(''app.customer_id'', true), '''')::bigint)) WITH CHECK (customer_id = (SELECT NULLIF(current_setting(''app.customer_id'', true), '''')::bigint))',
+            'CREATE POLICY customer_paper_tenant ON customer_paper.%I FOR ALL TO %I USING (customer_id = (NULLIF((SELECT current_setting(''app.customer_id''::text, true) AS current_setting), ''''::text))::bigint) WITH CHECK (customer_id = (NULLIF((SELECT current_setting(''app.customer_id''::text, true) AS current_setting), ''''::text))::bigint)',
             policy_table, role_name
         );
     END LOOP;
+    -- Paper Auth identity mappings are scoped by the signed Auth UUID, not by a
+    -- caller-selected numeric customer id. The service sets app.auth_user_id from
+    -- verified JWT sub inside each transaction before reading or creating a mapping.
+    EXECUTE format('GRANT SELECT, INSERT ON customer_paper.identities TO %I', role_name);
+    EXECUTE 'DROP POLICY IF EXISTS customer_paper_identity_owner ON customer_paper.identities';
+    EXECUTE format(
+        'CREATE POLICY customer_paper_identity_owner ON customer_paper.identities FOR ALL TO %I USING (auth_user_id = (NULLIF((SELECT current_setting(''app.auth_user_id''::text, true) AS current_setting), ''''::text))::uuid) WITH CHECK (auth_user_id = (NULLIF((SELECT current_setting(''app.auth_user_id''::text, true) AS current_setting), ''''::text))::uuid)',
+        role_name
+    );
     -- Shared public-bar metadata is not tenant financial data. The backend may read/insert
     -- budget rows, but never update/delete them or own the table.
     EXECUTE format('GRANT SELECT, INSERT ON customer_paper.market_bar_budgets TO %I', role_name);
