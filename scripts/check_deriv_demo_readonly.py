@@ -2,8 +2,9 @@
 """Read-only Deriv demo-account authentication and balance preflight.
 
 This script sends only authorize and balance requests. It never submits a proposal,
-buy, sell, contract, payment, or account mutation. Credentials are read only from
-environment variables and are never printed.
+buy, sell, contract, payment, or account mutation. The public application ID is
+read from DERIV_APP_ID; the account token is read from DERIV_API_TOKEN. Neither
+value is printed.
 """
 from __future__ import annotations
 
@@ -131,14 +132,14 @@ async def verify(app_id: int, token: str) -> int:
 def main() -> int:
     raw_app_id = os.environ.get("DERIV_APP_ID", "").strip()
     token = os.environ.get("DERIV_API_TOKEN", "").strip()
-    missing = [
-        name for name, value in (
-            ("DERIV_APP_ID", raw_app_id),
-            ("DERIV_API_TOKEN", token),
-        ) if not value
-    ]
+
+    missing = []
+    if not raw_app_id:
+        missing.append("repository Actions variable DERIV_APP_ID")
+    if not token:
+        missing.append("repository Actions secret DERIV_API_TOKEN")
     if missing:
-        print("Deriv demo preflight: NOT VERIFIED (missing GitHub secret(s): " + ", ".join(missing) + ")")
+        print("Deriv demo preflight: NOT VERIFIED (missing " + ", ".join(missing) + ")")
         return 2
 
     try:
