@@ -19,6 +19,7 @@ def test_deriv_public_app_id_uses_actions_variable_and_token_uses_secret():
     assert "DERIV_API_TOKEN: ${{ secrets.DERIV_API_TOKEN }}" in workflow
     assert "DERIV_APP_ID: ${{ secrets.DERIV_APP_ID }}" not in workflow
     assert "if: github.ref == 'refs/heads/main'" in workflow
+    assert "      - requirements.lock" in workflow
 
 
 def test_missing_deriv_app_id_is_reported_as_public_variable_not_secret(
