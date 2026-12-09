@@ -227,3 +227,21 @@ def test_read_only_scope_parser_and_virtual_account_guard():
     assert preflight._is_virtual("1")
     assert not preflight._is_virtual(False)
     assert not preflight._is_virtual("true")
+
+
+def test_deriv_correlated_response_has_one_bounded_deadline(monkeypatch):
+    class UnrelatedMessageWebSocket:
+        async def recv(self):
+            await asyncio.sleep(0.002)
+            return json.dumps({"req_id": 999, "ping": "unrelated"})
+
+    monkeypatch.setattr(preflight, "RESPONSE_TIMEOUT_SECONDS", 0.01)
+
+    async def check_timeout():
+        try:
+            await preflight._receive_request(UnrelatedMessageWebSocket(), 1)
+        except TimeoutError:
+            return
+        raise AssertionError("unrelated messages must not extend the response deadline")
+
+    asyncio.run(check_timeout())
