@@ -67,7 +67,7 @@ jobs:
       - name: Authenticate read-only and check demo balance
         env:
           # Deriv application IDs are public identifiers, not credentials.
-          # Store the numeric ID as a repository Actions variable.
+          # Store the public alphanumeric Deriv app ID as a repository Actions variable.
           DERIV_APP_ID: ${{ vars.DERIV_APP_ID }}
           # The account token remains a protected repository Actions secret.
           DERIV_API_TOKEN: ${{ secrets.DERIV_API_TOKEN }}
