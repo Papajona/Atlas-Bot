@@ -1,4 +1,7 @@
+import json
+import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 from scripts import check_deriv_demo_readonly as preflight
 
@@ -49,35 +52,85 @@ def test_deriv_app_id_with_query_syntax_fails_before_network(
     monkeypatch.setenv("DERIV_API_TOKEN", "fake-token")
     monkeypatch.setenv("DERIV_LIVE_ENABLED", "false")
 
+    async def unexpected_verify(*_args, **_kwargs):
+        raise AssertionError("verify must not run for an invalid App ID")
+
+    monkeypatch.setattr(preflight, "verify", unexpected_verify)
+
     assert preflight.main() == 1
     output = capsys.readouterr().out
     assert "DERIV_APP_ID must contain 1-64 letters or digits" in output
     assert "fake-token" not in output
 
 
-
-def test_deriv_alphanumeric_app_id_is_passed_through_unchanged(monkeypatch, capsys):
+def test_deriv_alphanumeric_app_id_is_passed_through_and_redacted(
+    monkeypatch, capsys
+):
     expected_app_id = "35bPC1eOhNbn9XuJGlldR"
+    fake_token = "fake-token"
     monkeypatch.setenv("DERIV_APP_ID", expected_app_id)
-    monkeypatch.setenv("DERIV_API_TOKEN", "fake-token")
+    monkeypatch.setenv("DERIV_API_TOKEN", fake_token)
     monkeypatch.setenv("DERIV_LIVE_ENABLED", "false")
-    received = {}
 
-    async def fake_verify(app_id, token):
-        received["app_id"] = app_id
-        received["token"] = token
-        return 0
+    observed = {"url": None, "requests": []}
 
-    monkeypatch.setattr(preflight, "verify", fake_verify)
+    class FakeWebSocket:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return False
+
+        async def send(self, payload):
+            request = json.loads(payload)
+            observed["requests"].append(request)
+
+        async def recv(self):
+            request = observed["requests"][-1]
+            if "authorize" in request:
+                response = {
+                    "req_id": request["req_id"],
+                    "authorize": {
+                        "loginid": "DOT93442996",
+                        "is_virtual": 1,
+                        "scopes": ["read"],
+                        "currency": "USD",
+                    },
+                }
+            elif "balance" in request:
+                response = {
+                    "req_id": request["req_id"],
+                    "balance": {"balance": 1234.5, "currency": "USD"},
+                }
+            else:
+                raise AssertionError("unexpected Deriv request")
+            return json.dumps(response)
+
+    def fake_connect(url, **_kwargs):
+        observed["url"] = url
+        return FakeWebSocket()
+
+    monkeypatch.setitem(
+        sys.modules,
+        "websockets",
+        SimpleNamespace(connect=fake_connect),
+    )
 
     assert preflight.main() == 0
-    assert received == {
-        "app_id": expected_app_id,
-        "token": "fake-token",
-    }
     output = capsys.readouterr().out
+
+    assert observed["url"] == (
+        f"{preflight.DERIV_WS_ENDPOINT}?app_id={expected_app_id}"
+    )
+    assert [set(request) for request in observed["requests"]] == [
+        {"authorize", "req_id"},
+        {"balance", "req_id"},
+    ]
+    assert observed["requests"][0]["authorize"] == fake_token
+    assert "Deriv demo preflight: PASS" in output
+    assert "balance=1234.50 USD" in output
     assert expected_app_id not in output
-    assert "fake-token" not in output
+    assert fake_token not in output
 
 
 def test_read_only_scope_parser_and_virtual_account_guard():
