@@ -18,6 +18,7 @@ from typing import Any
 
 EXPECTED_LOGINID = "DOT93442996"
 DERIV_WS_ENDPOINT = "wss://ws.derivws.com/websockets/v3"
+RESPONSE_TIMEOUT_SECONDS = 15
 
 
 def _scopes_from_authorize(value: Any) -> set[str]:
@@ -37,7 +38,7 @@ def _is_virtual(value: Any) -> bool:
 
 async def _receive_request(ws: Any, request_id: int) -> dict[str, Any]:
     loop = asyncio.get_running_loop()
-    deadline = loop.time() + 15
+    deadline = loop.time() + RESPONSE_TIMEOUT_SECONDS
     while True:
         remaining = deadline - loop.time()
         if remaining <= 0:
