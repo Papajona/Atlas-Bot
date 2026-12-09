@@ -12,6 +12,7 @@ import asyncio
 import json
 import math
 import os
+import re
 import sys
 from typing import Any
 
@@ -48,7 +49,7 @@ async def _receive_request(ws: Any, request_id: int) -> dict[str, Any]:
             return response
 
 
-async def verify(app_id: int, token: str) -> int:
+async def verify(app_id: str, token: str) -> int:
     import websockets
 
     url = f"{DERIV_WS_ENDPOINT}?app_id={app_id}"
@@ -143,11 +144,11 @@ def main() -> int:
         return 2
 
     try:
-        app_id = int(raw_app_id)
-        if app_id <= 0:
+        if not re.fullmatch(r"[A-Za-z0-9]{1,64}", raw_app_id):
             raise ValueError
+        app_id = raw_app_id
     except ValueError:
-        print("Deriv demo preflight: FAIL (DERIV_APP_ID must be a positive integer)")
+        print("Deriv demo preflight: FAIL (DERIV_APP_ID must contain 1-64 letters or digits)")
         return 1
 
     if os.environ.get("DERIV_LIVE_ENABLED", "false").strip().lower() != "false":
