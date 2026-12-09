@@ -18,7 +18,6 @@ from typing import Any
 
 EXPECTED_LOGINID = "DOT93442996"
 DERIV_WS_ENDPOINT = "wss://ws.derivws.com/websockets/v3"
-FORBIDDEN_SCOPES = {"trade", "payments", "admin"}
 
 
 def _scopes_from_authorize(value: Any) -> set[str]:
@@ -37,14 +36,21 @@ def _is_virtual(value: Any) -> bool:
 
 
 async def _receive_request(ws: Any, request_id: int) -> dict[str, Any]:
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + 15
     while True:
-        raw = await asyncio.wait_for(ws.recv(), timeout=15)
+        remaining = deadline - loop.time()
+        if remaining <= 0:
+            raise TimeoutError("Timed out waiting for the correlated Deriv response")
+        raw = await asyncio.wait_for(ws.recv(), timeout=remaining)
         response = json.loads(raw)
         if not isinstance(response, dict):
             continue
         echoed_id = response.get("req_id")
         if echoed_id is None:
-            echoed_id = (response.get("echo_req") or {}).get("req_id")
+            echo_request = response.get("echo_req")
+            if isinstance(echo_request, dict):
+                echoed_id = echo_request.get("req_id")
         if echoed_id == request_id:
             return response
 
@@ -86,8 +92,8 @@ async def verify(app_id: str, token: str) -> int:
                 return 1
 
             scopes = _scopes_from_authorize(auth)
-            if "read" not in scopes or scopes.intersection(FORBIDDEN_SCOPES):
-                print("Deriv demo preflight: FAIL (token is not demonstrably read-only)")
+            if scopes != {"read"}:
+                print("Deriv demo preflight: FAIL (token scopes are not exactly read-only)")
                 return 1
 
             await asyncio.wait_for(
@@ -104,17 +110,17 @@ async def verify(app_id: str, token: str) -> int:
             if not isinstance(balance_data, dict):
                 print("Deriv demo preflight: FAIL (balance response missing)")
                 return 1
-            try:
-                amount = float(balance_data.get("balance"))
-            except (TypeError, ValueError):
+            raw_amount = balance_data.get("balance")
+            if isinstance(raw_amount, bool) or not isinstance(raw_amount, (int, float)):
                 print("Deriv demo preflight: FAIL (balance value invalid)")
                 return 1
+            amount = float(raw_amount)
             if not math.isfinite(amount) or amount < 0:
                 print("Deriv demo preflight: FAIL (balance value invalid)")
                 return 1
 
             currency = str(balance_data.get("currency") or auth.get("currency") or "").strip().upper()
-            if not currency or not currency.isalpha() or len(currency) != 3:
+            if not re.fullmatch(r"[A-Z]{3}", currency):
                 print("Deriv demo preflight: FAIL (balance currency missing or invalid)")
                 return 1
 
