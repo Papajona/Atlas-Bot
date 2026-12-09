@@ -7,6 +7,7 @@ on:
     paths:
       - scripts/check_deriv_demo_readonly.py
       - scripts/extract_locked_requirement.py
+      - requirements.lock
       - .github/workflows/deriv-demo-readonly-preflight.yml
   workflow_dispatch:
 
