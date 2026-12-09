@@ -21,14 +21,14 @@ def test_missing_deriv_app_id_is_reported_as_public_variable_not_secret(
     monkeypatch, capsys
 ):
     monkeypatch.delenv("DERIV_APP_ID", raising=False)
-    monkeypatch.setenv("DERIV_API_TOKEN", "TEST_TOKEN_MUST_NOT_BE_PRINTED")
+    monkeypatch.setenv("DERIV_API_TOKEN", "fake-token")
     monkeypatch.setenv("DERIV_LIVE_ENABLED", "false")
 
     assert preflight.main() == 2
     output = capsys.readouterr().out
     assert "repository Actions variable DERIV_APP_ID" in output
     assert "repository Actions secret DERIV_API_TOKEN" not in output
-    assert "TEST_TOKEN_MUST_NOT_BE_PRINTED" not in output
+    assert "fake-token" not in output
 
 
 def test_missing_deriv_token_is_reported_as_secret(monkeypatch, capsys):
@@ -46,20 +46,20 @@ def test_deriv_app_id_with_query_syntax_fails_before_network(
     monkeypatch, capsys
 ):
     monkeypatch.setenv("DERIV_APP_ID", "abc?app_id=999")
-    monkeypatch.setenv("DERIV_API_TOKEN", "TEST_TOKEN_MUST_NOT_BE_PRINTED")
+    monkeypatch.setenv("DERIV_API_TOKEN", "fake-token")
     monkeypatch.setenv("DERIV_LIVE_ENABLED", "false")
 
     assert preflight.main() == 1
     output = capsys.readouterr().out
     assert "DERIV_APP_ID must contain 1-64 letters or digits" in output
-    assert "TEST_TOKEN_MUST_NOT_BE_PRINTED" not in output
+    assert "fake-token" not in output
 
 
 
 def test_deriv_alphanumeric_app_id_is_passed_through_unchanged(monkeypatch, capsys):
     expected_app_id = "35bPC1eOhNbn9XuJGlldR"
     monkeypatch.setenv("DERIV_APP_ID", expected_app_id)
-    monkeypatch.setenv("DERIV_API_TOKEN", "TEST_TOKEN_MUST_NOT_BE_PRINTED")
+    monkeypatch.setenv("DERIV_API_TOKEN", "fake-token")
     monkeypatch.setenv("DERIV_LIVE_ENABLED", "false")
     received = {}
 
@@ -73,11 +73,11 @@ def test_deriv_alphanumeric_app_id_is_passed_through_unchanged(monkeypatch, caps
     assert preflight.main() == 0
     assert received == {
         "app_id": expected_app_id,
-        "token": "TEST_TOKEN_MUST_NOT_BE_PRINTED",
+        "token": "fake-token",
     }
     output = capsys.readouterr().out
     assert expected_app_id not in output
-    assert "TEST_TOKEN_MUST_NOT_BE_PRINTED" not in output
+    assert "fake-token" not in output
 
 
 def test_read_only_scope_parser_and_virtual_account_guard():
