@@ -39,7 +39,7 @@ def test_deriv_public_app_id_uses_actions_variable_and_token_uses_secret():
     assert "--only-binary=:all:" in install_command
     assert "--require-hashes" in install_command
     assert "--no-deps" in install_command
-    assert "--version 15.0.1" not in install_command
+    assert "--version" not in install_command
 
 
 def test_missing_deriv_app_id_is_reported_as_public_variable_not_secret(
