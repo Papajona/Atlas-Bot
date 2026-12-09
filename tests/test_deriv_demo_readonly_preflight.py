@@ -4,6 +4,8 @@ import sys
 from pathlib import Path
 from types import SimpleNamespace
 
+import yaml
+
 from scripts import check_deriv_demo_readonly as preflight
 
 
@@ -11,15 +13,33 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def test_deriv_public_app_id_uses_actions_variable_and_token_uses_secret():
-    workflow = (
+    workflow_text = (
         ROOT / ".github" / "workflows" / "deriv-demo-readonly-preflight.yml"
     ).read_text(encoding="utf-8")
+    workflow = yaml.safe_load(workflow_text)
 
-    assert "DERIV_APP_ID: ${{ vars.DERIV_APP_ID }}" in workflow
-    assert "DERIV_API_TOKEN: ${{ secrets.DERIV_API_TOKEN }}" in workflow
-    assert "DERIV_APP_ID: ${{ secrets.DERIV_APP_ID }}" not in workflow
-    assert "if: github.ref == 'refs/heads/main'" in workflow
-    assert "      - requirements.lock" in workflow
+    # PyYAML's YAML 1.1 safe loader resolves the GitHub Actions "on" key to True.
+    push_paths = workflow[True]["push"]["paths"]
+    assert "requirements.lock" in push_paths
+    assert "scripts/extract_locked_requirement.py" in push_paths
+    assert workflow["jobs"]["deriv-demo-readonly"]["if"] == (
+        "github.ref == 'refs/heads/main'"
+    )
+
+    assert "${{ vars.DERIV_APP_ID }}" in workflow_text
+    assert "${{ secrets.DERIV_API_TOKEN }}" in workflow_text
+    assert "${{ secrets.DERIV_APP_ID }}" not in workflow_text
+
+    install_step = next(
+        step
+        for step in workflow["jobs"]["deriv-demo-readonly"]["steps"]
+        if step["name"] == "Install hash-locked WebSocket client"
+    )
+    install_command = install_step["run"]
+    assert "--only-binary=:all:" in install_command
+    assert "--require-hashes" in install_command
+    assert "--no-deps" in install_command
+    assert "--version 15.0.1" not in install_command
 
 
 def test_missing_deriv_app_id_is_reported_as_public_variable_not_secret(
