@@ -40,25 +40,11 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          python - <<'PY'
-          import os
-          from pathlib import Path
-
-          lines = Path("requirements.lock").read_text(encoding="utf-8").splitlines()
-          try:
-              start = next(i for i, line in enumerate(lines) if line.startswith("websockets==15.0.1 "))
-              end = lines.index("    # via", start)
-          except (StopIteration, ValueError) as exc:
-              raise SystemExit("Could not locate the pinned websockets entry in requirements.lock") from exc
-
-          if not lines[start].endswith("\\"):
-              raise SystemExit("The websockets lock entry is not a continued pinned requirement")
-          requirement = "\n".join(lines[start:end]).strip() + "\n"
-          if "--hash=sha256:" not in requirement:
-              raise SystemExit("The websockets lock entry contains no SHA-256 hashes")
-          lock_path = Path(os.environ["RUNNER_TEMP"]) / "deriv-requirements.lock"
-          lock_path.write_text(requirement, encoding="utf-8")
-          PY
+          python -m scripts.extract_locked_requirement \
+            --lock-file requirements.lock \
+            --package websockets \
+            --version 15.0.1 \
+            --output "${RUNNER_TEMP}/deriv-requirements.lock"
           python -m pip install --disable-pip-version-check --no-input --no-deps --require-hashes -r "${RUNNER_TEMP}/deriv-requirements.lock"
 
       - name: Check preflight script syntax
