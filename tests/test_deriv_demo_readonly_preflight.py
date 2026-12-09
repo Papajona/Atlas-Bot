@@ -1,3 +1,4 @@
+import asyncio
 import json
 import sys
 from pathlib import Path
@@ -131,6 +132,89 @@ def test_deriv_alphanumeric_app_id_is_passed_through_and_redacted(
     assert "balance=1234.50 USD" in output
     assert expected_app_id not in output
     assert fake_token not in output
+
+
+def test_deriv_authorization_rejects_any_scope_beyond_read(monkeypatch, capsys):
+    observed = {"requests": []}
+
+    class FakeWebSocket:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return False
+
+        async def send(self, payload):
+            observed["requests"].append(json.loads(payload))
+
+        async def recv(self):
+            request = observed["requests"][-1]
+            return json.dumps({
+                "req_id": request["req_id"],
+                "authorize": {
+                    "loginid": "DOT93442996",
+                    "is_virtual": True,
+                    "scopes": ["read", "trading_information"],
+                },
+            })
+
+    monkeypatch.setitem(
+        sys.modules,
+        "websockets",
+        SimpleNamespace(connect=lambda *_args, **_kwargs: FakeWebSocket()),
+    )
+
+    assert asyncio.run(preflight.verify("app123", "fake-token")) == 1
+    assert [request for request in observed["requests"]] == [
+        {"authorize": "fake-token", "req_id": 1}
+    ]
+    assert "token scopes are not exactly read-only" in capsys.readouterr().out
+
+
+def test_deriv_balance_rejects_boolean_values(monkeypatch, capsys):
+    observed = {"requests": []}
+
+    class FakeWebSocket:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return False
+
+        async def send(self, payload):
+            observed["requests"].append(json.loads(payload))
+
+        async def recv(self):
+            request = observed["requests"][-1]
+            if "authorize" in request:
+                response = {
+                    "req_id": request["req_id"],
+                    "authorize": {
+                        "loginid": "DOT93442996",
+                        "is_virtual": True,
+                        "scopes": ["read"],
+                        "currency": "USD",
+                    },
+                }
+            else:
+                response = {
+                    "req_id": request["req_id"],
+                    "balance": {"balance": True, "currency": "USD"},
+                }
+            return json.dumps(response)
+
+    monkeypatch.setitem(
+        sys.modules,
+        "websockets",
+        SimpleNamespace(connect=lambda *_args, **_kwargs: FakeWebSocket()),
+    )
+
+    assert asyncio.run(preflight.verify("app123", "fake-token")) == 1
+    assert [set(request) for request in observed["requests"]] == [
+        {"authorize", "req_id"},
+        {"balance", "req_id"},
+    ]
+    assert "balance value invalid" in capsys.readouterr().out
 
 
 def test_read_only_scope_parser_and_virtual_account_guard():
