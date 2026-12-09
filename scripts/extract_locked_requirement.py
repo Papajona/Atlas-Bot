@@ -18,7 +18,11 @@ def extract_locked_requirement(lock_text: str, package: str, version: str) -> st
     """
     expected = f"{package}=={version}"
     lines = lock_text.splitlines()
-    matches = [index for index, line in enumerate(lines) if line.strip().rstrip("\\") == expected]
+    matches = [
+        index
+        for index, line in enumerate(lines)
+        if line.strip().removesuffix("\\").strip() == expected
+    ]
     if len(matches) != 1:
         raise ValueError(f"Expected exactly one {expected} entry in requirements.lock")
 
@@ -39,7 +43,7 @@ def extract_locked_requirement(lock_text: str, package: str, version: str) -> st
 
     if not hashes:
         raise ValueError(f"{expected} lock entry contains no SHA-256 hashes")
-    return " ".join((expected, *hashes)) + "\\n"
+    return " ".join((expected, *hashes)) + "\n"
 
 
 def main() -> int:
