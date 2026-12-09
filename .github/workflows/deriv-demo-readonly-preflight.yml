@@ -45,9 +45,8 @@ jobs:
           python -m scripts.extract_locked_requirement \
             --lock-file requirements.lock \
             --package websockets \
-            --version 15.0.1 \
             --output "${RUNNER_TEMP}/deriv-requirements.lock"
-          python -m pip install --disable-pip-version-check --no-input --no-deps --require-hashes -r "${RUNNER_TEMP}/deriv-requirements.lock"
+          python -m pip install --disable-pip-version-check --no-input --no-deps --only-binary=:all: --require-hashes -r "${RUNNER_TEMP}/deriv-requirements.lock"
 
       - name: Check preflight script syntax
         run: python -m py_compile scripts/check_deriv_demo_readonly.py
