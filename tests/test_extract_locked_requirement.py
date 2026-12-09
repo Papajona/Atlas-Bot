@@ -67,3 +67,14 @@ def test_extract_locked_requirement_rejects_duplicate_package_entries():
     )
     with pytest.raises(ValueError, match="exactly one"):
         extract_locked_requirement(lock_text, "websockets", "15.0.1")
+
+
+def test_current_requirements_lock_contains_hash_pinned_websockets_entry():
+    from pathlib import Path
+
+    lock_text = (Path(__file__).resolve().parents[1] / "requirements.lock").read_text(
+        encoding="utf-8"
+    )
+    extracted = extract_locked_requirement(lock_text, "websockets", "15.0.1")
+    assert extracted.startswith("websockets==15.0.1 --hash=sha256:")
+    assert extracted.count("--hash=sha256:") > 1
