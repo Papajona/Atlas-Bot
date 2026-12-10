@@ -39,6 +39,10 @@ def test_deriv_public_app_id_uses_actions_variable_and_token_uses_secret():
     # Recursively search every parsed workflow key and value, including
     # env, with, run, reusable-workflow inputs, and arbitrary nested blocks.
     secret_object = re.compile(r"\bsecrets\b", re.IGNORECASE)
+    token_variable = re.compile(
+        r"(?<![A-Za-z0-9_])(?:\$\{DERIV_API_TOKEN\}|\$DERIV_API_TOKEN|"
+        r"\$env:DERIV_API_TOKEN|env\.DERIV_API_TOKEN)(?![A-Za-z0-9_])"
+    )
     token_key = "DERIV_API_TOKEN"
     token_reference_locations = set()
 
@@ -54,7 +58,9 @@ def test_deriv_public_app_id_uses_actions_variable_and_token_uses_secret():
         elif isinstance(node, list):
             for index, value in enumerate(node):
                 scan_workflow(value, f"{path}[{index}]")
-        elif isinstance(node, str) and secret_object.search(node):
+        elif isinstance(node, str) and (
+            secret_object.search(node) or token_variable.search(node)
+        ):
             token_reference_locations.add(path)
 
     scan_workflow(workflow)
