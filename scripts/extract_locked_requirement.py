@@ -91,7 +91,6 @@ def extract_locked_requirement(lock_text: str, package: str) -> str:
 
     locked_name = package_line.group("name")
     extras = package_line.group("extras") or ""
-    expected = f"{locked_name}{extras}=={version}"
     continued = pin.group("continuation") is not None
     hashes: list[str] = []
     index = start + 1
