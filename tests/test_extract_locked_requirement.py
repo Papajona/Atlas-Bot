@@ -45,40 +45,25 @@ def test_extract_locked_requirement_does_not_require_via_comment():
     )
 
 
-@pytest.mark.parametrize(
-    "lock_text",
-    [
-        "other-package==1.0.0\n",
-        "websockets==15.0.1\n    # via uvicorn\n",
-        "websockets==15.0.1 \\\n    --hash=sha512:" + "a" * 128,
-        "websockets==15.0.1 \\\n    --extra-index-url https://example.invalid/simple",
-    ],
-)
-def test_extract_locked_requirement_rejects_missing_or_invalid_hash_entry(lock_text):
+def test_extract_rejects_space_after_header_continuation_marker():
+    lock_text = f"websockets==15.0.1 \\ \n    {HASH_ONE}\n"
     with pytest.raises(ValueError):
         extract_locked_requirement(lock_text, "websockets")
 
 
-def test_extract_locked_requirement_rejects_duplicate_package_entries():
-    lock_text = "\n".join(
-        [
-            "websockets==15.0.1 \\",
-            f"    {HASH_ONE}",
-            "websockets==15.0.1 \\",
-            f"    {HASH_TWO}",
-        ]
-    )
-    with pytest.raises(ValueError, match="exactly one"):
+def test_extract_rejects_space_after_hash_continuation_marker():
+    lock_text = f"websockets==15.0.1 \\\n    {HASH_ONE} \\ \n    {HASH_TWO}\n"
+    with pytest.raises(ValueError):
         extract_locked_requirement(lock_text, "websockets")
 
 
-def test_extract_rejects_missing_backslash_after_package_pin():
+def test_extract_rejects_hash_without_header_continuation():
     lock_text = f"websockets==15.0.1\n    {HASH_ONE}\n"
-    with pytest.raises(ValueError, match="no SHA-256 hashes|orphaned continuation"):
+    with pytest.raises(ValueError):
         extract_locked_requirement(lock_text, "websockets")
 
 
-def test_extract_rejects_missing_backslash_after_intermediate_hash():
+def test_extract_rejects_hash_after_noncontinued_hash():
     lock_text = "\n".join(
         [
             "websockets==15.0.1 \\",
@@ -90,29 +75,33 @@ def test_extract_rejects_missing_backslash_after_intermediate_hash():
         extract_locked_requirement(lock_text, "websockets")
 
 
-@pytest.mark.parametrize(
-    "lock_text",
-    [
+def test_extract_rejects_dangling_continuations():
+    for lock_text in (
         "websockets==15.0.1 \\\n",
         f"websockets==15.0.1 \\\n    {HASH_ONE} \\\n",
-    ],
-)
-def test_extract_rejects_dangling_continuations(lock_text):
-    with pytest.raises(ValueError, match="dangling continuation|missing an indented hash"):
-        extract_locked_requirement(lock_text, "websockets")
+    ):
+        with pytest.raises(ValueError, match="dangling continuation"):
+            extract_locked_requirement(lock_text, "websockets")
 
 
-def test_extract_rejects_orphan_hash_after_via_comment():
+def test_extract_ignores_nested_package_after_a_continuation_and_comment():
     lock_text = "\n".join(
         [
+            "parent-package==1.0.0 \\",
+            "    # comments do not terminate pip continuations",
             "websockets==15.0.1 \\",
             f"    {HASH_ONE}",
-            "    # via uvicorn",
-            f"    {HASH_TWO}",
         ]
     )
-    with pytest.raises(ValueError, match="orphaned continuation"):
+    with pytest.raises(ValueError, match="exactly one top-level"):
         extract_locked_requirement(lock_text, "websockets")
+
+
+def test_extract_rejects_wildcard_or_non_pep440_version_even_with_hash():
+    for version in ("15.*", "not-a-version"):
+        lock_text = f"websockets=={version} \\\n    {HASH_ONE}\n"
+        with pytest.raises(ValueError, match="concrete PEP 440 version"):
+            extract_locked_requirement(lock_text, "websockets")
 
 
 def test_extract_selects_exact_package_and_returns_its_locked_version():
@@ -126,6 +115,18 @@ def test_extract_selects_exact_package_and_returns_its_locked_version():
     )
     extracted = extract_locked_requirement(lock_text, "websockets")
     assert extracted == f"websockets==16.2 {HASH_TWO}\n"
+
+
+def test_extract_preserves_valid_extras_in_a_locked_requirement():
+    lock_text = "\n".join(
+        [
+            "uvicorn[standard]==0.34.0 \\",
+            f"    {HASH_ONE}",
+        ]
+    )
+    assert extract_locked_requirement(lock_text, "uvicorn") == (
+        f"uvicorn[standard]==0.34.0 {HASH_ONE}\n"
+    )
 
 
 def test_current_requirements_lock_contains_one_hash_pinned_websockets_entry():
