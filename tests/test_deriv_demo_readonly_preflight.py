@@ -26,46 +26,41 @@ def test_deriv_public_app_id_uses_actions_variable_and_token_uses_secret():
     job = workflow["jobs"]["deriv-demo-readonly"]
     assert job["if"] == "github.ref == 'refs/heads/main'"
     steps = job["steps"]
-    auth_step = next(
-        step
-        for step in steps
+    auth_index, auth_step = next(
+        (index, step)
+        for index, step in enumerate(steps)
         if step["name"] == "Authenticate read-only and check demo balance"
     )
-    assert auth_step["env"]["DERIV_APP_ID"] == "$" + "{{ vars.DERIV_APP_ID }}"
-    assert auth_step["env"]["DERIV_API_TOKEN"] == "$" + "{{ secrets.DERIV_API_TOKEN }}"
-
     token_expression = "$" + "{{ secrets.DERIV_API_TOKEN }}"
-    token_bindings = []
-    environment_scopes = [
-        ("workflow", workflow.get("env") or {}),
-        ("job", job.get("env") or {}),
-        *[
-            (step["name"], step.get("env") or {})
-            for step in steps
-        ],
-    ]
-    for scope_name, environment in environment_scopes:
-        for key, value in environment.items():
-            if key == "DERIV_API_TOKEN" or token_expression in str(value):
-                token_bindings.append((scope_name, key, value))
-    assert token_bindings == [
-        (
-            "Authenticate read-only and check demo balance",
-            "DERIV_API_TOKEN",
-            token_expression,
-        )
-    ]
+    assert auth_step["env"]["DERIV_APP_ID"] == "$" + "{{ vars.DERIV_APP_ID }}"
+    assert auth_step["env"]["DERIV_API_TOKEN"] == token_expression
 
-    assert "DERIV_API_TOKEN" not in workflow.get("env", {})
-    assert "DERIV_API_TOKEN" not in job.get("env", {})
-    for step in steps:
-        if step is not auth_step:
-            assert "DERIV_API_TOKEN" not in step.get("env", {})
-    assert "DERIV_APP_ID" not in workflow.get("env", {})
-    assert "DERIV_APP_ID" not in job.get("env", {})
-    for step in steps:
-        if step is not auth_step:
-            assert "DERIV_APP_ID" not in step.get("env", {})
+    # Recursively search every parsed workflow key and value, including
+    # env, with, run, reusable-workflow inputs, and arbitrary nested blocks.
+    secret_object = re.compile(r"\bsecrets\b", re.IGNORECASE)
+    token_key = "DERIV_API_TOKEN"
+    token_reference_locations = set()
+
+    def scan_workflow(node, path="workflow"):
+        if isinstance(node, dict):
+            for key, value in node.items():
+                child_path = f"{path}.{key}"
+                if isinstance(key, str) and (
+                    key == token_key or secret_object.search(key)
+                ):
+                    token_reference_locations.add(child_path)
+                scan_workflow(value, child_path)
+        elif isinstance(node, list):
+            for index, value in enumerate(node):
+                scan_workflow(value, f"{path}[{index}]")
+        elif isinstance(node, str) and secret_object.search(node):
+            token_reference_locations.add(path)
+
+    scan_workflow(workflow)
+    expected_token_path = (
+        f"workflow.jobs.deriv-demo-readonly.steps[{auth_index}].env.DERIV_API_TOKEN"
+    )
+    assert token_reference_locations == {expected_token_path}
 
     install_step = next(
         step for step in steps if step["name"] == "Install hash-locked WebSocket client"
