@@ -34,6 +34,28 @@ def test_deriv_public_app_id_uses_actions_variable_and_token_uses_secret():
     assert auth_step["env"]["DERIV_APP_ID"] == "$" + "{{ vars.DERIV_APP_ID }}"
     assert auth_step["env"]["DERIV_API_TOKEN"] == "$" + "{{ secrets.DERIV_API_TOKEN }}"
 
+    token_expression = "$" + "{{ secrets.DERIV_API_TOKEN }}"
+    token_bindings = []
+    environment_scopes = [
+        ("workflow", workflow.get("env") or {}),
+        ("job", job.get("env") or {}),
+        *[
+            (step["name"], step.get("env") or {})
+            for step in steps
+        ],
+    ]
+    for scope_name, environment in environment_scopes:
+        for key, value in environment.items():
+            if key == "DERIV_API_TOKEN" or token_expression in str(value):
+                token_bindings.append((scope_name, key, value))
+    assert token_bindings == [
+        (
+            "Authenticate read-only and check demo balance",
+            "DERIV_API_TOKEN",
+            token_expression,
+        )
+    ]
+
     assert "DERIV_API_TOKEN" not in workflow.get("env", {})
     assert "DERIV_API_TOKEN" not in job.get("env", {})
     for step in steps:
