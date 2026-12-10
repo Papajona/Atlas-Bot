@@ -1,3 +1,4 @@
+import re
 import asyncio
 import json
 import sys
