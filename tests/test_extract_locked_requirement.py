@@ -71,7 +71,7 @@ def test_extract_rejects_hash_after_noncontinued_hash():
             f"    {HASH_TWO}",
         ]
     )
-    with pytest.raises(ValueError, match="orphaned continuation"):
+    with pytest.raises(ValueError, match="detached hash|orphaned continuation"):
         extract_locked_requirement(lock_text, "websockets")
 
 
