@@ -44,6 +44,13 @@ def test_deriv_public_app_id_uses_actions_variable_and_token_uses_secret():
         r"\$env:DERIV_API_TOKEN|env\.DERIV_API_TOKEN)(?![A-Za-z0-9_])"
     )
     token_key = "DERIV_API_TOKEN"
+    for shell_reference in (
+        "echo $DERIV_API_TOKEN",
+        "echo ${DERIV_API_TOKEN}",
+        "echo $env:DERIV_API_TOKEN",
+        "echo env.DERIV_API_TOKEN",
+    ):
+        assert token_variable.search(shell_reference)
     token_reference_locations = set()
 
     def scan_workflow(node, path="workflow"):
