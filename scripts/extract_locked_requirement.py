@@ -112,7 +112,7 @@ def extract_locked_requirement(lock_text: str, package: str) -> str:
                 f"{package} lock entry continuation is missing an indented hash"
             )
 
-        hash_match = _HASH_LINE_RE.fullmatch(physical_line.strip())
+        hash_match = _HASH_LINE_RE.fullmatch(physical_line.lstrip(" \t"))
         if hash_match is None:
             raise ValueError(
                 f"{package} lock entry contains an invalid hash continuation"
