@@ -84,16 +84,93 @@ def test_extract_rejects_dangling_continuations():
             extract_locked_requirement(lock_text, "websockets")
 
 
-def test_extract_ignores_nested_package_after_a_continuation_and_comment():
+def test_extract_treats_package_after_continuation_comment_as_standalone():
     lock_text = "\n".join(
         [
             "parent-package==1.0.0 \\",
-            "    # comments do not terminate pip continuations",
+            "    # comment is consumed by the preceding continuation",
             "websockets==15.0.1 \\",
             f"    {HASH_ONE}",
         ]
     )
-    with pytest.raises(ValueError, match="exactly one top-level"):
+    assert extract_locked_requirement(lock_text, "websockets") == (
+        f"websockets==15.0.1 {HASH_ONE}\n"
+    )
+
+
+def test_extract_rejects_comment_between_pin_and_hash():
+    lock_text = "\n".join(
+        [
+            "websockets==15.0.1 \\",
+            "    # this comment breaks the physical continuation",
+            f"    {HASH_ONE}",
+        ]
+    )
+    with pytest.raises(ValueError, match="invalid hash continuation"):
+        extract_locked_requirement(lock_text, "websockets")
+
+
+def test_extract_rejects_blank_line_between_pin_and_hash():
+    lock_text = "\n".join(
+        [
+            "websockets==15.0.1 \\",
+            "",
+            f"    {HASH_ONE}",
+        ]
+    )
+    with pytest.raises(ValueError, match="missing an indented hash"):
+        extract_locked_requirement(lock_text, "websockets")
+
+
+def test_extract_rejects_detached_hash_after_comment():
+    lock_text = "\n".join(
+        [
+            "websockets==15.0.1 \\",
+            f"    {HASH_ONE}",
+            "    # via uvicorn",
+            f"    {HASH_TWO}",
+        ]
+    )
+    with pytest.raises(ValueError, match="detached hash|orphaned continuation"):
+        extract_locked_requirement(lock_text, "websockets")
+
+
+def test_extract_rejects_detached_hash_after_blank_line():
+    lock_text = "\n".join(
+        [
+            "websockets==15.0.1 \\",
+            f"    {HASH_ONE}",
+            "",
+            f"    {HASH_TWO}",
+        ]
+    )
+    with pytest.raises(ValueError, match="detached hash|orphaned continuation"):
+        extract_locked_requirement(lock_text, "websockets")
+
+
+def test_extract_rejects_indented_conflicting_pin_before_column_zero_pin():
+    lock_text = "\n".join(
+        [
+            "    websockets==14.0.0 \\",
+            f"        {HASH_ONE}",
+            "websockets==15.0.1 \\",
+            f"    {HASH_TWO}",
+        ]
+    )
+    with pytest.raises(ValueError, match="indented standalone pin"):
+        extract_locked_requirement(lock_text, "websockets")
+
+
+def test_extract_rejects_duplicate_column_zero_pins():
+    lock_text = "\n".join(
+        [
+            "websockets==14.0.0 \\",
+            f"    {HASH_ONE}",
+            "websockets==15.0.1 \\",
+            f"    {HASH_TWO}",
+        ]
+    )
+    with pytest.raises(ValueError, match="exactly one"):
         extract_locked_requirement(lock_text, "websockets")
 
 
