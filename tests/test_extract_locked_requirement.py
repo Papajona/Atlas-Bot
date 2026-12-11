@@ -218,25 +218,25 @@ def test_current_requirements_lock_contains_one_hash_pinned_websockets_entry():
     assert extracted.count("--hash=sha256:") > 1
 
 def test_extract_does_not_let_comment_continuation_hide_standalone_pin():
-    lock_text = "\\n".join(
+    lock_text = "\n".join(
         [
-            "# generated comment with a trailing continuation slash \\\\",
-            "websockets==15.0.1 \\\\",
+            "# generated comment with a trailing continuation slash \\",
+            "websockets==15.0.1 \\",
             f"    {HASH_ONE}",
         ]
     )
     assert extract_locked_requirement(lock_text, "websockets") == (
-        f"websockets==15.0.1 {HASH_ONE}\\n"
+        f"websockets==15.0.1 {HASH_ONE}\n"
     )
 
 
 def test_extract_rejects_duplicate_pin_after_comment_with_trailing_backslash():
-    lock_text = "\\n".join(
+    lock_text = "\n".join(
         [
-            "# generated comment with a trailing continuation slash \\\\",
-            "websockets==14.0.0 \\\\",
+            "# generated comment with a trailing continuation slash \\",
+            "websockets==14.0.0 \\",
             f"    {HASH_ONE}",
-            "websockets==15.0.1 \\\\",
+            "websockets==15.0.1 \\",
             f"    {HASH_TWO}",
         ]
     )
@@ -245,13 +245,13 @@ def test_extract_rejects_duplicate_pin_after_comment_with_trailing_backslash():
 
 
 def test_extract_rejects_detached_hash_after_column_zero_pip_option():
-    lock_text = "\\n".join(
+    lock_text = "\n".join(
         [
-            "websockets==15.0.1 \\\\",
+            "websockets==15.0.1 \\",
             f"    {HASH_ONE}",
             "--index-url https://packages.example.invalid/simple",
             HASH_TWO,
-            "next-package==2.0.0 \\\\",
+            "next-package==2.0.0 \\",
             "    --hash=sha256:" + "3" * 64,
         ]
     )
