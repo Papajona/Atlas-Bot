@@ -11,8 +11,8 @@ from scripts import check_deriv_demo_readonly as preflight
 
 
 ROOT = Path(__file__).resolve().parents[1]
-_SECRET_REFERENCE_RE = re.compile(r"\\bsecrets\\b", re.IGNORECASE)
-_TOKEN_REFERENCE_RE = re.compile(r"\\bDERIV_API_TOKEN\\b", re.IGNORECASE)
+_SECRET_REFERENCE_RE = re.compile(r"\bsecrets\b", re.IGNORECASE)
+_TOKEN_REFERENCE_RE = re.compile(r"\bDERIV_API_TOKEN\b", re.IGNORECASE)
 
 
 def _sensitive_workflow_reference_paths(node):
