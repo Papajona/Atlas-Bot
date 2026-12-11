@@ -11,6 +11,36 @@ from scripts import check_deriv_demo_readonly as preflight
 
 
 ROOT = Path(__file__).resolve().parents[1]
+_SECRET_REFERENCE_RE = re.compile(r"\\bsecrets\\b", re.IGNORECASE)
+_TOKEN_REFERENCE_RE = re.compile(r"\\bDERIV_API_TOKEN\\b", re.IGNORECASE)
+
+
+def _sensitive_workflow_reference_paths(node):
+    """Find any workflow key/value that can expose the Deriv token."""
+    locations = set()
+
+    def visit(value, path="workflow"):
+        if isinstance(value, dict):
+            for key, child in value.items():
+                child_path = f"{path}.{key}"
+                if isinstance(key, str) and (
+                    _SECRET_REFERENCE_RE.search(key)
+                    or _TOKEN_REFERENCE_RE.search(key)
+                ):
+                    locations.add(child_path)
+                visit(child, child_path)
+        elif isinstance(value, list):
+            for index, child in enumerate(value):
+                visit(child, f"{path}[{index}]")
+        elif isinstance(value, str) and (
+            _SECRET_REFERENCE_RE.search(value)
+            or _TOKEN_REFERENCE_RE.search(value)
+        ):
+            locations.add(path)
+
+    visit(node)
+    return locations
+
 
 
 def test_deriv_public_app_id_uses_actions_variable_and_token_uses_secret():
@@ -27,58 +57,47 @@ def test_deriv_public_app_id_uses_actions_variable_and_token_uses_secret():
     job = workflow["jobs"]["deriv-demo-readonly"]
     assert job["if"] == "github.ref == 'refs/heads/main'"
     steps = job["steps"]
-    auth_index, auth_step = next(
+    token_expression = "$" + "{{ secrets.DERIV_API_TOKEN }}"
+    app_id_expression = "$" + "{{ vars.DERIV_APP_ID }}"
+
+    # Step display names are presentation text, not stable identifiers.
+    # Deliberately reword them to prove the checks select steps by behavior.
+    for index, step in enumerate(steps):
+        step["name"] = f"Harmlessly reworded step {index}"
+
+    auth_candidates = [
         (index, step)
         for index, step in enumerate(steps)
-        if step["name"] == "Authenticate read-only and check demo balance"
-    )
-    token_expression = "$" + "{{ secrets.DERIV_API_TOKEN }}"
-    assert auth_step["env"]["DERIV_APP_ID"] == "$" + "{{ vars.DERIV_APP_ID }}"
+        if isinstance(step.get("env"), dict)
+        and step["env"].get("DERIV_APP_ID") == app_id_expression
+        and step["env"].get("DERIV_API_TOKEN") == token_expression
+    ]
+    assert len(auth_candidates) == 1
+    auth_index, auth_step = auth_candidates[0]
+    assert auth_step["env"]["DERIV_APP_ID"] == app_id_expression
     assert auth_step["env"]["DERIV_API_TOKEN"] == token_expression
 
-    # Recursively search every parsed workflow key and value, including
-    # env, with, run, reusable-workflow inputs, and arbitrary nested blocks.
-    secret_object = re.compile(r"\bsecrets\b", re.IGNORECASE)
-    token_variable = re.compile(
-        r"(?<![A-Za-z0-9_])(?:\$\{DERIV_API_TOKEN\}|\$DERIV_API_TOKEN|"
-        r"\$env:DERIV_API_TOKEN|env\.DERIV_API_TOKEN)(?![A-Za-z0-9_])"
-    )
-    token_key = "DERIV_API_TOKEN"
-    for shell_reference in (
-        "echo $DERIV_API_TOKEN",
-        "echo ${DERIV_API_TOKEN}",
-        "echo $env:DERIV_API_TOKEN",
-        "echo env.DERIV_API_TOKEN",
-    ):
-        assert token_variable.search(shell_reference)
-    token_reference_locations = set()
+    # Scan every parsed key/value for the token name itself, not just a
+    # hand-picked set of shell expansion syntaxes. This covers indirect and
+    # platform-specific expansions as well as GitHub secret expressions.
+    token_reference_locations = _sensitive_workflow_reference_paths(workflow)
 
-    def scan_workflow(node, path="workflow"):
-        if isinstance(node, dict):
-            for key, value in node.items():
-                child_path = f"{path}.{key}"
-                if isinstance(key, str) and (
-                    key == token_key or secret_object.search(key)
-                ):
-                    token_reference_locations.add(child_path)
-                scan_workflow(value, child_path)
-        elif isinstance(node, list):
-            for index, value in enumerate(node):
-                scan_workflow(value, f"{path}[{index}]")
-        elif isinstance(node, str) and (
-            secret_object.search(node) or token_variable.search(node)
-        ):
-            token_reference_locations.add(path)
-
-    scan_workflow(workflow)
     expected_token_path = (
         f"workflow.jobs.deriv-demo-readonly.steps[{auth_index}].env.DERIV_API_TOKEN"
     )
     assert token_reference_locations == {expected_token_path}
 
-    install_step = next(
-        step for step in steps if step["name"] == "Install hash-locked WebSocket client"
-    )
+    install_candidates = [
+        step
+        for step in steps
+        if isinstance(step.get("run"), str)
+        and "scripts.extract_locked_requirement" in step["run"]
+        and "--require-hashes" in step["run"]
+        and "--only-binary=:all:" in step["run"]
+        and "--no-deps" in step["run"]
+    ]
+    assert len(install_candidates) == 1
+    install_step = install_candidates[0]
     install_command = install_step["run"]
     assert "--only-binary=:all:" in install_command
     assert "--require-hashes" in install_command
@@ -311,3 +330,25 @@ def test_deriv_correlated_response_has_one_bounded_deadline(monkeypatch):
         raise AssertionError("unrelated messages must not extend the response deadline")
 
     asyncio.run(check_timeout())
+
+def test_workflow_guard_detects_shell_and_indirect_token_expansions():
+    shell_references = (
+        'printf "%s" "$DERIV_API_TOKEN"',
+        'printf "%s" "${DERIV_API_TOKEN}"',
+        'printf "%s" "${DERIV_API_TOKEN:-}"',
+        'printf "%s" "${!DERIV_API_TOKEN}"',
+        "printenv DERIV_API_TOKEN",
+        "printf %s %DERIV_API_TOKEN%",
+        "echo $env:DERIV_API_TOKEN",
+        "echo ${{ env.DERIV_API_TOKEN }}",
+    )
+    expected_path = "workflow.jobs.untrusted.steps[0].run"
+    for reference in shell_references:
+        workflow = {
+            "jobs": {
+                "untrusted": {
+                    "steps": [{"run": reference}],
+                }
+            }
+        }
+        assert _sensitive_workflow_reference_paths(workflow) == {expected_path}
