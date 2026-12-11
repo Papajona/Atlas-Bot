@@ -32,11 +32,14 @@ def _canonicalize_package(name: str) -> str:
 def _starts_new_logical_line(lines: list[str], index: int) -> bool:
     """Return whether a physical line starts a new pip logical line.
 
-    pip joins only immediately adjacent physical lines ending in a backslash.
-    Blank and comment lines are still physical lines: neither may be skipped
-    when deciding whether the following line continues the previous one.
+    Blank and comment-only lines are discarded by pip preprocessing. They do
+    not make the next requirement a continuation, even when a comment happens
+    to end with a backslash.
     """
-    return index == 0 or not lines[index - 1].endswith("\\")
+    if index == 0:
+        return True
+    previous = lines[index - 1]
+    return _is_comment_or_blank(previous) or not previous.endswith("\\\\")
 
 
 def _is_comment_or_blank(line: str) -> bool:
@@ -129,25 +132,30 @@ def extract_locked_requirement(lock_text: str, package: str) -> str:
     if not hashes:
         raise ValueError(f"{package} lock entry contains no SHA-256 hashes")
 
-    # After the final hash, provenance comments/blank lines are valid. Reject
-    # any detached hash before the next standalone package requirement.
+    # After the final hash, provenance comments/blank lines and unrelated
+    # column-zero pip options are valid. Keep scanning through those options:
+    # a detached hash must not escape detection merely because an option came
+    # first. Stop only at the next standalone package requirement.
     while index < len(lines):
         physical_line = lines[index]
         if _is_comment_or_blank(physical_line):
             index += 1
             continue
 
-        candidate = physical_line.lstrip(" \t")
+        candidate = physical_line.lstrip(" \\t")
         next_package = _PACKAGE_LINE_RE.fullmatch(candidate)
-        if next_package is not None:
+        if (
+            _starts_new_logical_line(lines, index)
+            and next_package is not None
+        ):
             break
         if candidate.startswith("--hash="):
             raise ValueError(f"{package} lock entry has a detached hash")
-        if physical_line.startswith((" ", "\t")):
+        if physical_line.startswith((" ", "\\t")):
             raise ValueError(
                 f"{package} lock entry has an orphaned continuation after its final hash"
             )
-        break
+        index += 1
 
     return " ".join((f"{locked_name}{extras}=={version}", *hashes)) + "\n"
 
