@@ -39,7 +39,7 @@ def _starts_new_logical_line(lines: list[str], index: int) -> bool:
     if index == 0:
         return True
     previous = lines[index - 1]
-    return _is_comment_or_blank(previous) or not previous.endswith("\\\\")
+    return _is_comment_or_blank(previous) or not previous.endswith("\\")
 
 
 def _is_comment_or_blank(line: str) -> bool:
