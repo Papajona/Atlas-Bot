@@ -74,3 +74,22 @@ def test_final_fixes_script_checks_a_distinct_legacy_android_tree():
     assert 'if [[ -d android ]]; then' in script
     assert 'diff -r app/src/main/java android/app/src/main/java' in script
     assert 'diff -r app/src/main/java app/src/main/java' not in script
+
+
+def test_pip_audit_reads_complete_hash_lock_without_invoking_pip_resolver():
+
+    for workflow_name in ("ci.yml", "production-verification.yml"):
+        workflow = (ROOT / ".github" / "workflows" / workflow_name).read_text(
+            encoding="utf-8"
+        )
+        audit_lines = [
+            line for line in workflow.splitlines()
+            if "pip_audit" in line
+        ]
+        assert len(audit_lines) == 1
+        assert "--no-deps" in audit_lines[0]
+        assert "--disable-pip" in audit_lines[0]
+    release_script = (ROOT / "scripts" / "verify_release.sh").read_text(encoding="utf-8")
+    live_money_script = (ROOT / "deploy" / "verify-live-money-runtime.sh").read_text(encoding="utf-8")
+    assert "pip_audit --no-deps --disable-pip -r requirements.lock" in release_script
+    assert "pip_audit --no-deps --disable-pip -r requirements.lock" in live_money_script
