@@ -163,12 +163,30 @@ def patch_ccxt_metadata_tree(dist_info: Path, package_root: Path) -> bool:
     if not dependency_lines:
         # A subsequent upstream release may already have made orjson optional.
         return False
-    if len(dependency_lines) != 1:
-        raise RuntimeError("Expected exactly one CCXT orjson dependency declaration")
+
+    # CCXT 4.5.88 emits two declarations: the platform-marked runtime
+    # requirement and the separate optional "dev" extra requirement. Both
+    # refer to the same optional accelerator and must be removed; otherwise
+    # wheel metadata would still advertise the known-vulnerable package.
+    matched_lines = [
+        metadata_lines[index].rstrip("\r\n")
+        for index in dependency_lines
+    ]
+    expected_fragments = (
+        "orjson>=3.11.9,<4;",
+        "orjson==3.11.9;",
+    )
+    if len(dependency_lines) != 2 or not all(
+        any(fragment in line for line in matched_lines)
+        for fragment in expected_fragments
+    ):
+        raise RuntimeError(
+            "CCXT orjson metadata declarations changed; refusing an unreviewed patch"
+        )
 
     updated_metadata = "".join(
         line for index, line in enumerate(metadata_lines)
-        if index != dependency_lines[0]
+        if index not in set(dependency_lines)
     ).encode("utf-8")
 
     record_rows = list(csv.reader(io.StringIO(record_path.read_text(encoding="utf-8"))))
