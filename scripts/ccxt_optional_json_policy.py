@@ -172,13 +172,20 @@ def patch_ccxt_metadata_tree(dist_info: Path, package_root: Path) -> bool:
         metadata_lines[index].rstrip("\r\n")
         for index in dependency_lines
     ]
-    expected_fragments = (
-        "orjson>=3.11.9,<4;",
-        "orjson==3.11.9;",
+    normalized_lines = [line.lower().replace(" ", "") for line in matched_lines]
+    has_runtime_constraint = any(
+        "orjson" in line and ">=3.11.9" in line and "<4" in line
+        for line in normalized_lines
     )
-    if len(dependency_lines) != 2 or not all(
-        any(fragment in line for line in matched_lines)
-        for fragment in expected_fragments
+    has_dev_extra_constraint = any(
+        "orjson==3.11.9" in line
+        and ('extra=="dev"' in line or "extra=='dev'" in line)
+        for line in normalized_lines
+    )
+    if (
+        len(dependency_lines) != 2
+        or not has_runtime_constraint
+        or not has_dev_extra_constraint
     ):
         raise RuntimeError(
             "CCXT orjson metadata declarations changed; refusing an unreviewed patch"
