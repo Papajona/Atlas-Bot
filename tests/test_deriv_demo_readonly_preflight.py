@@ -76,6 +76,7 @@ def test_deriv_public_app_id_uses_actions_variable_and_token_uses_secret():
     auth_index, auth_step = auth_candidates[0]
     assert auth_step["env"]["DERIV_APP_ID"] == app_id_expression
     assert auth_step["env"]["DERIV_API_TOKEN"] == token_expression
+    assert "scripts/check_deriv_demo_readonly.py" in auth_step.get("run", "")
 
     # Scan every parsed key/value for the token name itself, not just a
     # hand-picked set of shell expansion syntaxes. This covers indirect and
@@ -341,6 +342,9 @@ def test_workflow_guard_detects_shell_and_indirect_token_expansions():
         "printf %s %DERIV_API_TOKEN%",
         "echo $env:DERIV_API_TOKEN",
         "echo ${{ env.DERIV_API_TOKEN }}",
+        "echo ${{ toJSON(secrets) }}",
+        "echo ${{ secrets['DERIV_API_TOKEN'] }}",
+        "echo ${{ secrets.DERIV_API_TOKEN }}",
     )
     expected_path = "workflow.jobs.untrusted.steps[0].run"
     for reference in shell_references:
