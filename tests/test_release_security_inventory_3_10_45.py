@@ -154,3 +154,15 @@ def test_android_security_job_uses_only_hash_locked_python_test_packages():
     assert "--no-deps --only-binary=:all: --require-hashes" in install_block
     assert "pip install --disable-pip-version-check pytest" not in install_block
     assert "awk " not in install_block
+
+def test_oanda_dataset_capture_uses_the_audited_runtime_lock():
+    workflow = (
+        ROOT / ".github" / "workflows" / "oanda-dataset-capture.yml"
+    ).read_text(encoding="utf-8")
+    assert (
+        "python -m pip install --no-deps --no-binary=multidict "
+        "--require-hashes -r requirements.lock"
+    ) in workflow
+    assert "scripts/ccxt_optional_json_policy.py --patch-installed-metadata" in workflow
+    assert "python -m pip check" in workflow
+    assert 'httpx>=0.27,<1' not in workflow
