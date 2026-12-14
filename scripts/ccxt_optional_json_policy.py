@@ -95,6 +95,26 @@ def _verify_ccxt_stdlib_fallback(package_root: Path) -> None:
             "Pinned CCXT no longer provides the reviewed stdlib JSON fallback"
         )
 
+    base_exchange_path = package_root / "base" / "exchange.py"
+    if not base_exchange_path.is_file():
+        raise RuntimeError("Pinned CCXT base exchange source is missing")
+
+    base_source = base_exchange_path.read_text(encoding="utf-8")
+    base_required_fragments = (
+        "import json",
+        "try:",
+        "import orjson as json_parser",
+        "except ImportError:",
+        "json_parser = json",
+        "def json_dumps(data):",
+        "return json.dumps(data, separators=(',', ':'))",
+        "on_json_response = staticmethod(json_parser.loads)",
+    )
+    if not all(fragment in base_source for fragment in base_required_fragments):
+        raise RuntimeError(
+            "Pinned CCXT base exchange no longer provides the reviewed stdlib JSON fallback"
+        )
+
     imports: list[Path] = []
     for python_file in package_root.rglob("*.py"):
         try:
@@ -104,10 +124,11 @@ def _verify_ccxt_stdlib_fallback(package_root: Path) -> None:
         if any(_ORJSON_IMPORT_RE.match(line) for line in file_text.splitlines()):
             imports.append(python_file)
 
-    if imports != [client_path]:
+    expected_imports = {base_exchange_path, client_path}
+    if set(imports) != expected_imports:
         found = ", ".join(str(path.relative_to(package_root)) for path in imports)
         raise RuntimeError(
-            "CCXT orjson usage changed; expected only the guarded WebSocket import, "
+            "CCXT orjson usage changed; expected only the two reviewed stdlib-fallback sites, "
             f"found: {found or 'none'}"
         )
 
