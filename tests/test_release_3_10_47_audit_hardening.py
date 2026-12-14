@@ -14,7 +14,12 @@ def test_release_dependency_and_multidict_runtime_guard_are_declared():
         assert "multidict==6.9.1" in lock
         assert "0f06e60fa190aa7abd0914c2a766736fdc8e9f34878c4346338534b73d1b20e2" in lock
         assert "multidict==6.7.1" not in lock
+        assert "orjson==" not in lock
     assert "multidict==6.7.1" not in req
+    ccxt_policy = (ROOT / "scripts" / "ccxt_optional_json_policy.py").read_text(encoding="utf-8")
+    assert 'CCXT_VERSION = "4.5.88"' in ccxt_policy
+    assert "json_parser = json" in ccxt_policy
+    assert "patch_installed_ccxt_metadata" in ccxt_policy
     main = (ROOT / "app" / "main.py").read_text(encoding="utf-8")
     guards = (ROOT / "app" / "startup_guards.py").read_text(encoding="utf-8")
     assert "assert_multidict_safe_backend" in main
@@ -69,3 +74,22 @@ def test_final_fixes_script_checks_a_distinct_legacy_android_tree():
     assert 'if [[ -d android ]]; then' in script
     assert 'diff -r app/src/main/java android/app/src/main/java' in script
     assert 'diff -r app/src/main/java app/src/main/java' not in script
+
+
+def test_pip_audit_reads_complete_hash_lock_without_invoking_pip_resolver():
+
+    for workflow_name in ("ci.yml", "production-verification.yml"):
+        workflow = (ROOT / ".github" / "workflows" / workflow_name).read_text(
+            encoding="utf-8"
+        )
+        audit_lines = [
+            line for line in workflow.splitlines()
+            if "pip_audit" in line
+        ]
+        assert len(audit_lines) == 1
+        assert "--no-deps" in audit_lines[0]
+        assert "--disable-pip" in audit_lines[0]
+    release_script = (ROOT / "scripts" / "verify_release.sh").read_text(encoding="utf-8")
+    live_money_script = (ROOT / "deploy" / "verify-live-money-runtime.sh").read_text(encoding="utf-8")
+    assert "pip_audit --no-deps --disable-pip -r requirements.lock" in release_script
+    assert "pip_audit --no-deps --disable-pip -r requirements.lock" in live_money_script

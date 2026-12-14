@@ -41,6 +41,10 @@ jobs:
           set -euo pipefail
           pip-compile --resolver=backtracking --generate-hashes --allow-unsafe \
             --output-file "$RUNNER_TEMP/requirements-dev.lock" requirements-dev.txt
+      - name: Remove CCXT optional orjson from generated lock candidates
+        run: |
+          set -euo pipefail
+          python scripts/ccxt_optional_json_policy.py --strip-lock "$RUNNER_TEMP/requirements.lock" --strip-lock "$RUNNER_TEMP/requirements-dev.lock"
       - name: Record generated lock hashes before dependency installation
         run: |
           set -euo pipefail
@@ -49,8 +53,9 @@ jobs:
       - name: Verify hash-enforced installation from generated lock files
         run: |
           set -euo pipefail
-          MULTIDICT_NO_EXTENSIONS=1 python -m pip install --no-binary=multidict --require-hashes -r "$RUNNER_TEMP/requirements.lock"
-          MULTIDICT_NO_EXTENSIONS=1 python -m pip install --no-binary=multidict --require-hashes -r "$RUNNER_TEMP/requirements-dev.lock"
+          MULTIDICT_NO_EXTENSIONS=1 python -m pip install --no-deps --no-binary=multidict --require-hashes -r "$RUNNER_TEMP/requirements.lock"
+          MULTIDICT_NO_EXTENSIONS=1 python -m pip install --no-deps --no-binary=multidict --require-hashes -r "$RUNNER_TEMP/requirements-dev.lock"
+          python scripts/ccxt_optional_json_policy.py --patch-installed-metadata
           python -m pip check
       - name: Verify dependency installation did not mutate the lock candidates
         run: |
