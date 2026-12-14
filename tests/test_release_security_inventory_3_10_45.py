@@ -141,3 +141,16 @@ def test_bootstrap_uses_least_privilege_secret_sets():
         assert name in loop_line
     assert 'grant_secret_access "$secret" "$SERVICE_ACCOUNT"' in bootstrap
     assert 'grant_secret_access "$secret" "$WORKER_SERVICE_ACCOUNT"' in bootstrap
+
+def test_android_security_job_uses_only_hash_locked_python_test_packages():
+    workflow = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    job = workflow.split("  android-security-and-build:", 1)[1]
+    install_start = job.index("Install hash-locked Android security test dependencies")
+    setup_java = job.index("uses: actions/setup-java@", install_start)
+    install_block = job[install_start:setup_java]
+    assert "scripts.extract_locked_requirement" in install_block
+    assert "requirements-dev.lock" in install_block
+    assert "for package in pytest pluggy pygments packaging iniconfig pyyaml" in install_block
+    assert "--no-deps --only-binary=:all: --require-hashes" in install_block
+    assert "pip install --disable-pip-version-check pytest" not in install_block
+    assert "awk " not in install_block
