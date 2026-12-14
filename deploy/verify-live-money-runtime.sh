@@ -29,7 +29,7 @@ else
   echo "Bandit not installed; install requirements-dev.txt before production certification." >&2
 fi
 if command -v pip-audit >/dev/null 2>&1; then
-  python -m pip_audit -r requirements.txt --strict
+  python -m pip_audit --no-deps -r requirements.lock --strict
 else
   echo "pip-audit not installed; install requirements-dev.txt before production certification." >&2
 fi
