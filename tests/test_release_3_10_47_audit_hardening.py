@@ -14,7 +14,12 @@ def test_release_dependency_and_multidict_runtime_guard_are_declared():
         assert "multidict==6.9.1" in lock
         assert "0f06e60fa190aa7abd0914c2a766736fdc8e9f34878c4346338534b73d1b20e2" in lock
         assert "multidict==6.7.1" not in lock
+        assert "orjson==" not in lock
     assert "multidict==6.7.1" not in req
+    ccxt_policy = (ROOT / "scripts" / "ccxt_optional_json_policy.py").read_text(encoding="utf-8")
+    assert 'CCXT_VERSION = "4.5.88"' in ccxt_policy
+    assert "json_parser = json" in ccxt_policy
+    assert "patch_installed_ccxt_metadata" in ccxt_policy
     main = (ROOT / "app" / "main.py").read_text(encoding="utf-8")
     guards = (ROOT / "app" / "startup_guards.py").read_text(encoding="utf-8")
     assert "assert_multidict_safe_backend" in main
