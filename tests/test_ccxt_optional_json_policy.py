@@ -3,7 +3,9 @@ from __future__ import annotations
 import base64
 import csv
 import hashlib
+import importlib.metadata
 import io
+import json
 from pathlib import Path
 
 import pytest
@@ -126,3 +128,13 @@ def test_committed_runtime_and_development_locks_omit_orjson():
         lock = (root / filename).read_text(encoding="utf-8")
         assert "ccxt==4.5.88" in lock
         assert "orjson==" not in lock
+
+def test_ccxt_async_websocket_client_uses_stdlib_json_without_orjson():
+    with pytest.raises(importlib.metadata.PackageNotFoundError):
+        importlib.metadata.distribution("orjson")
+
+    from ccxt.async_support.base.ws import client
+
+    payload = {"channel": "ticker", "symbol": "BTC/USDT"}
+    assert client.json_parser is json
+    assert client.json_dumps(payload) == json.dumps(payload, separators=(",", ":"))
