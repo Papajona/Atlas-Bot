@@ -1120,7 +1120,7 @@ jobs:
           PY
       - name: Dependency audit
         # Defense in depth: pin the fixed multidict release and verify the pure-Python backend at runtime.
-        run: python -m pip_audit --no-deps -r requirements.lock --strict --ignore-vuln PYSEC-2026-1325
+        run: python -m pip_audit --no-deps --disable-pip -r requirements.lock --strict --ignore-vuln PYSEC-2026-1325
       - name: Full PostgreSQL ledger concurrency suite
         run: |
           python -m pytest -q tests/test_postgres_ledger_concurrency_3_10_46.py
