@@ -77,7 +77,7 @@ def test_ccxt_metadata_patch_removes_only_orjson_and_updates_record(tmp_path: Pa
 
     base_exchange_path = package_root / "base" / "exchange.py"
     base_exchange_path.parent.mkdir(parents=True)
-    base_exchange_source = "\\n".join(
+    base_exchange_source = "\n".join(
         [
             "import json",
             "try:",
@@ -88,7 +88,7 @@ def test_ccxt_metadata_patch_removes_only_orjson_and_updates_record(tmp_path: Pa
             "        return json.dumps(data, separators=(',', ':'))",
             "    on_json_response = staticmethod(json_parser.loads)",
         ]
-    ) + "\\n"
+    ) + "\n"
     base_exchange_path.write_text(base_exchange_source, encoding="utf-8")
 
     metadata_path = dist_info / "METADATA"
