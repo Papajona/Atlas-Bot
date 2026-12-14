@@ -99,6 +99,7 @@ def test_ccxt_metadata_patch_removes_only_orjson_and_updates_record(tmp_path: Pa
             f"Version: {CCXT_VERSION}",
             "Requires-Dist: requests>=2.32,<3",
             "Requires-Dist: orjson>=3.11.9,<4",
+            "Requires-Dist: orjson==3.11.9; extra == \"dev\"",
             "",
         ]
     )
@@ -115,6 +116,7 @@ def test_ccxt_metadata_patch_removes_only_orjson_and_updates_record(tmp_path: Pa
     updated_metadata = metadata_path.read_text(encoding="utf-8")
     assert "Requires-Dist: requests>=2.32,<3" in updated_metadata
     assert "Requires-Dist: orjson" not in updated_metadata
+    assert updated_metadata.count("Requires-Dist: orjson") == 0
 
     rows = list(csv.reader(io.StringIO(record_path.read_text(encoding="utf-8"))))
     row = next(entry for entry in rows if entry[0] == metadata_record)
