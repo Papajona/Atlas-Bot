@@ -169,7 +169,7 @@ def patch_ccxt_metadata_tree(dist_info: Path, package_root: Path) -> bool:
     # refer to the same optional accelerator and must be removed; otherwise
     # wheel metadata would still advertise the known-vulnerable package.
     matched_lines = [
-        metadata_lines[index].rstrip("\\r\\n")
+        metadata_lines[index].rstrip("\r\n")
         for index in dependency_lines
     ]
     expected_fragments = (
