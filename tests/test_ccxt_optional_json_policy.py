@@ -17,17 +17,22 @@ from scripts.ccxt_optional_json_policy import (
 )
 
 
+def _lock_line(requirement: str, hash_letter: str) -> list[str]:
+    return [
+        requirement + " \\",
+        "    --hash=sha256:" + hash_letter * 64,
+    ]
+
+
 def test_strip_orjson_only_when_ccxt_is_the_only_lock_parent():
-    lock_text = (
-        "ccxt==4.5.88 \\\n"
-        "    --hash=sha256:" + "a" * 64 + "\\n"
-        "orjson==3.13.0 \\\n"
-        "    --hash=sha256:" + "b" * 64 + "\\n"
-        "    # via ccxt\\n"
-        "requests==2.32.5 \\\n"
-        "    --hash=sha256:" + "c" * 64 + "\\n"
-        "    # via ccxt\\n"
-    )
+    lines = [
+        *_lock_line("ccxt==4.5.88", "a"),
+        *_lock_line("orjson==3.13.0", "b"),
+        "    # via ccxt",
+        *_lock_line("requests==2.32.5", "c"),
+        "    # via ccxt",
+    ]
+    lock_text = "\n".join(lines) + "\n"
 
     stripped = strip_optional_orjson_lock_text(lock_text)
 
@@ -37,20 +42,18 @@ def test_strip_orjson_only_when_ccxt_is_the_only_lock_parent():
 
 
 def test_strip_orjson_is_idempotent_when_no_entry_exists():
-    lock_text = "ccxt==4.5.88 \\\n    --hash=sha256:" + "a" * 64 + "\\n"
+    lock_text = "\n".join(_lock_line("ccxt==4.5.88", "a")) + "\n"
     assert strip_optional_orjson_lock_text(lock_text) == lock_text
 
 
 def test_strip_orjson_refuses_a_lock_entry_with_multiple_parents():
-    lock_text = (
-        "orjson==3.13.0 \\\n"
-        "    --hash=sha256:" + "b" * 64 + "\\n"
-        "    # via ccxt, another-package\\n"
-        "requests==2.32.5 \\\n"
-        "    --hash=sha256:" + "c" * 64 + "\\n"
-    )
+    lines = [
+        *_lock_line("orjson==3.13.0", "b"),
+        "    # via ccxt, another-package",
+        *_lock_line("requests==2.32.5", "c"),
+    ]
     with pytest.raises(ValueError, match="sole parent"):
-        strip_optional_orjson_lock_text(lock_text)
+        strip_optional_orjson_lock_text("\n".join(lines) + "\n")
 
 
 def test_ccxt_metadata_patch_removes_only_orjson_and_updates_record(tmp_path: Path):
@@ -59,31 +62,35 @@ def test_ccxt_metadata_patch_removes_only_orjson_and_updates_record(tmp_path: Pa
     package_root = tmp_path / "ccxt"
     client_path = package_root / "async_support" / "base" / "ws" / "client.py"
     client_path.parent.mkdir(parents=True)
-    client_path.write_text(
-        "import json\\n"
-        "try:\\n"
-        "    import orjson as json_parser\\n"
-        "except ImportError:\\n"
-        "    json_parser = json\\n"
-        "    def json_dumps(message):\\n"
-        "        return json.dumps(message, separators=(',', ':'))\\n",
-        encoding="utf-8",
-    )
+    client_source = "\n".join(
+        [
+            "import json",
+            "try:",
+            "    import orjson as json_parser",
+            "except ImportError:",
+            "    json_parser = json",
+            "    def json_dumps(message):",
+            "        return json.dumps(message, separators=(',', ':'))",
+        ]
+    ) + "\n"
+    client_path.write_text(client_source, encoding="utf-8")
 
     metadata_path = dist_info / "METADATA"
-    metadata_path.write_text(
-        "Metadata-Version: 2.4\\n"
-        "Name: ccxt\\n"
-        f"Version: {CCXT_VERSION}\\n"
-        "Requires-Dist: requests>=2.32,<3\\n"
-        "Requires-Dist: orjson>=3.11.9,<4\\n"
-        "\\n",
-        encoding="utf-8",
+    metadata_text = "\n".join(
+        [
+            "Metadata-Version: 2.4",
+            "Name: ccxt",
+            f"Version: {CCXT_VERSION}",
+            "Requires-Dist: requests>=2.32,<3",
+            "Requires-Dist: orjson>=3.11.9,<4",
+            "",
+        ]
     )
+    metadata_path.write_text(metadata_text, encoding="utf-8")
     record_path = dist_info / "RECORD"
     metadata_record = f"{dist_info.name}/METADATA"
     record_path.write_text(
-        f"{metadata_record},sha256=old,1\\n{dist_info.name}/RECORD,,\\n",
+        f"{metadata_record},sha256=old,1\n{dist_info.name}/RECORD,,\n",
         encoding="utf-8",
     )
 
@@ -108,13 +115,13 @@ def test_ccxt_metadata_patch_fails_closed_when_fallback_is_missing(tmp_path: Pat
     package_root = tmp_path / "ccxt"
     client_path = package_root / "async_support" / "base" / "ws" / "client.py"
     client_path.parent.mkdir(parents=True)
-    client_path.write_text("import orjson\\n", encoding="utf-8")
+    client_path.write_text("import orjson\n", encoding="utf-8")
     (dist_info / "METADATA").write_text(
-        f"Name: ccxt\\nVersion: {CCXT_VERSION}\\nRequires-Dist: orjson>=3.11.9\\n",
+        f"Name: ccxt\nVersion: {CCXT_VERSION}\nRequires-Dist: orjson>=3.11.9\n",
         encoding="utf-8",
     )
     (dist_info / "RECORD").write_text(
-        f"{dist_info.name}/METADATA,,\\n",
+        f"{dist_info.name}/METADATA,,\n",
         encoding="utf-8",
     )
 
@@ -128,6 +135,7 @@ def test_committed_runtime_and_development_locks_omit_orjson():
         lock = (root / filename).read_text(encoding="utf-8")
         assert "ccxt==4.5.88" in lock
         assert "orjson==" not in lock
+
 
 def test_ccxt_async_websocket_client_uses_stdlib_json_without_orjson():
     with pytest.raises(importlib.metadata.PackageNotFoundError):
