@@ -50,3 +50,20 @@ generation / ECDH) is not reachable through this application's actual usage of
 `bip-utils`. This is reviewed as a low-risk, accepted, upstream-unfixable finding, to be
 re-verified whenever `bip-utils`'s dependency on `ecdsa` changes, or if any future code
 adds a private-key operation through this library.
+
+## CCXT optional JSON acceleration removed (December 2026)
+
+The pinned CCXT \`4.5.88\` WebSocket client imports \`orjson\` only as an optional serializer and
+falls back to Python's standard-library \`json\` when the module is absent. The checked-in
+runtime and development lock files therefore omit the vulnerable \`orjson\` distribution.
+The lock-resolution workflow removes that entry only when pip-compile records CCXT as its
+sole parent; it fails closed if another dependency begins requiring it.
+
+Locked installs use \`--no-deps\` because the checked-in files already contain the complete
+transitive dependency set. Immediately after the hash-verified install, the build verifies
+the exact pinned CCXT fallback source, removes only CCXT's obsolete \`Requires-Dist: orjson\`
+metadata line, updates the matching wheel RECORD digest/size, confirms that no \`orjson\`
+distribution is installed, and runs \`pip check\`. CI audits the full committed lock with
+\`pip-audit --no-deps\`; it does not suppress the four December 2026 \`orjson\` advisories.
+If a future CCXT version changes its JSON serializer or begins using \`orjson\` elsewhere,
+the verification fails closed and the pin must be re-reviewed before upgrading.
