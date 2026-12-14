@@ -57,7 +57,7 @@ def strip_optional_orjson_lock_text(lock_text: str) -> str:
     ]
     if via_entries != ["ccxt"]:
         raise ValueError(
-            "Refusing to omit orjson: the lock does not prove CCXT is its only parent"
+            "Refusing to omit orjson: CCXT is not proven to be the sole parent"
         )
     if any(line.strip().startswith("#   ") for line in stanza):
         raise ValueError("Refusing to omit orjson with an unparsed multi-parent lock entry")
