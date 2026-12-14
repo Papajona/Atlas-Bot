@@ -22,13 +22,13 @@ from pathlib import Path
 
 CCXT_VERSION = "4.5.88"
 _PACKAGE_START_RE = re.compile(
-    r"^[A-Za-z0-9][A-Za-z0-9._-]*(?:\\[[^\\]]+\\])?=="
+    r"^[A-Za-z0-9][A-Za-z0-9._-]*(?:\[[^\]]+\])?=="
 )
-_ORJSON_START_RE = re.compile(r"^orjson(?:\\[[^\\]]+\\])?==", re.IGNORECASE)
+_ORJSON_START_RE = re.compile(r"^orjson(?:\[[^\]]+\])?==", re.IGNORECASE)
 _ORJSON_REQUIREMENT_RE = re.compile(
-    r"^Requires-Dist:\\s*orjson(?:[\\s;<>=!~]|$)", re.IGNORECASE
+    r"^Requires-Dist:\s*orjson(?:[\s;<>=!~]|$)", re.IGNORECASE
 )
-_ORJSON_IMPORT_RE = re.compile(r"^\\s*(?:import\\s+orjson|from\\s+orjson\\s+import)\\b")
+_ORJSON_IMPORT_RE = re.compile(r"^\s*(?:import\s+orjson|from\s+orjson\s+import)\b")
 
 
 def strip_optional_orjson_lock_text(lock_text: str) -> str:
@@ -137,7 +137,7 @@ def patch_ccxt_metadata_tree(dist_info: Path, package_root: Path) -> bool:
     dependency_lines = [
         index
         for index, line in enumerate(metadata_lines)
-        if _ORJSON_REQUIREMENT_RE.match(line.rstrip("\\r\\n"))
+        if _ORJSON_REQUIREMENT_RE.match(line.rstrip("\r\n"))
     ]
     if not dependency_lines:
         # A subsequent upstream release may already have made orjson optional.
@@ -164,7 +164,7 @@ def patch_ccxt_metadata_tree(dist_info: Path, package_root: Path) -> bool:
 
     metadata_path.write_bytes(updated_metadata)
     output = io.StringIO(newline="")
-    writer = csv.writer(output, lineterminator="\\n")
+    writer = csv.writer(output, lineterminator="\n")
     writer.writerows(record_rows)
     record_path.write_text(output.getvalue(), encoding="utf-8")
     return True
