@@ -75,6 +75,22 @@ def test_ccxt_metadata_patch_removes_only_orjson_and_updates_record(tmp_path: Pa
     ) + "\n"
     client_path.write_text(client_source, encoding="utf-8")
 
+    base_exchange_path = package_root / "base" / "exchange.py"
+    base_exchange_path.parent.mkdir(parents=True)
+    base_exchange_source = "\n".join(
+        [
+            "import json",
+            "try:",
+            "    import orjson as json_parser",
+            "except ImportError:",
+            "    json_parser = json",
+            "    def json_dumps(data):",
+            "        return json.dumps(data, separators=(',', ':'))",
+            "    on_json_response = staticmethod(json_parser.loads)",
+        ]
+    ) + "\n"
+    base_exchange_path.write_text(base_exchange_source, encoding="utf-8")
+
     metadata_path = dist_info / "METADATA"
     metadata_text = "\n".join(
         [
@@ -142,7 +158,11 @@ def test_ccxt_async_websocket_client_uses_stdlib_json_without_orjson():
         importlib.metadata.distribution("orjson")
 
     from ccxt.async_support.base.ws import client
+    from ccxt.base import exchange as base_exchange
 
     payload = {"channel": "ticker", "symbol": "BTC/USDT"}
     assert client.json_parser is json
     assert client.json_dumps(payload) == json.dumps(payload, separators=(",", ":"))
+    assert base_exchange.json_parser is json
+    assert base_exchange.json_dumps(payload) == json.dumps(payload, separators=(",", ":"))
+    assert base_exchange.BaseExchange.on_json_response('{"ok":true}') == {"ok": True}
