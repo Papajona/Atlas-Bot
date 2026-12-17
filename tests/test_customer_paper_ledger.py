@@ -8,8 +8,10 @@ from decimal import Decimal
 from pathlib import Path
 
 import pytest
+from sqlalchemy.exc import OperationalError, SQLAlchemyError
 
 from app.config import settings
+from app import customer_paper_ledger as paper_ledger
 from app import customer_paper_lifecycle as paper_lifecycle
 from app.customer_paper_lifecycle import (
     CustomerPaperOrderConflict,
@@ -26,6 +28,8 @@ from app.customer_paper_ledger import (
     CustomerPaperIdempotencyConflict,
     CustomerPaperLedgerBlocked,
     _tenant_policy_expression_is_exact,
+    _identity_policy_expression_is_exact,
+    _identity_policy_validation_error,
     _single_line_policy_diagnostic,
     _tenant_policy_validation_error,
     _validated_paper_journal,
@@ -34,7 +38,17 @@ from app.customer_paper_ledger import (
     post_customer_paper_journal,
     preflight_isolated_customer_paper_ledger,
     validate_database_url_pair,
+    is_transient_database_error,
 )
+
+
+def test_database_failure_classifier_only_marks_connection_failures_as_outages():
+    assert is_transient_database_error(
+        OperationalError("SELECT 1", {}, Exception("connection refused"))
+    )
+    assert not is_transient_database_error(
+        SQLAlchemyError("permission denied or malformed query")
+    )
 
 
 def _seed_lines(amount: str = "100"):
@@ -339,6 +353,21 @@ def test_customer_paper_database_pair_rejects_same_database_even_with_separate_r
     paper = "postgresql+asyncpg://atlas_paper:paper_password@db.example:5432/atlas"
     with pytest.raises(ValueError, match="separate PostgreSQL database"):
         validate_database_url_pair(primary, paper)
+
+
+def test_customer_paper_database_pair_treats_omitted_default_port_as_same_database():
+    primary = "postgresql+asyncpg://atlas_primary:primary_password@db.example:5432/postgres"
+    paper = "postgresql+asyncpg://atlas_paper:paper_password@db.example/postgres"
+
+    # PostgreSQL's implicit port is 5432. Omitting it must not make the same
+    # host/database appear isolated from the primary runtime database.
+    with pytest.raises(ValueError, match="separate PostgreSQL database"):
+        validate_database_url_pair(primary, paper)
+
+    pair = validate_database_url_pair(primary, paper, allow_same_database=True)
+    assert pair["same_database"] is True
+    assert pair["same_server"] is True
+    assert pair["isolation_mode"] == "shared_database_schema"
 
 
 def test_customer_paper_shared_database_mode_requires_explicit_opt_in_and_distinct_credentials():
@@ -666,6 +695,11 @@ def test_customer_paper_lifecycle_rejects_derivatives_and_mismatched_quote_curre
     asyncio.run(run())
 
 
+@pytest.mark.postgres
+@pytest.mark.skipif(
+    not (os.getenv("ATLAS_PAPER_TEST_DATABASE_URL") and os.getenv("ATLAS_PAPER_PRIMARY_TEST_DATABASE_URL")),
+    reason="requires the dedicated disposable PostgreSQL paper databases provisioned by CI",
+)
 def test_customer_paper_lifecycle_is_atomic_idempotent_and_recoverable(monkeypatch):
     customer_id = 92001
     monkeypatch.setattr(settings, "database_url", os.environ["ATLAS_PAPER_PRIMARY_TEST_DATABASE_URL"])
@@ -1590,6 +1624,173 @@ def test_customer_paper_policy_validator_accepts_exact_statement_constant_subque
     )
     assert _tenant_policy_expression_is_exact(wrong_guc_with_uppercase) is False
 
+def test_paper_identity_policy_validator_accepts_only_auth_uuid_owner_predicate():
+    exact = (
+        "(auth_user_id = (NULLIF(( SELECT current_setting('app.auth_user_id'::text, true) "
+        "AS current_setting), ''::text))::uuid)"
+    )
+    assert _identity_policy_expression_is_exact(exact) is True
+    assert _identity_policy_expression_is_exact(
+        exact.replace("AS current_setting", 'AS "current_setting"')
+    ) is True
+    assert _identity_policy_expression_is_exact(
+        exact.replace("app.auth_user_id", "app.other_user_id")
+    ) is False
+    assert _identity_policy_expression_is_exact(
+        exact.replace("auth_user_id =", "auth_user_id =").replace("::uuid", "::text")
+    ) is False
+    assert _identity_policy_expression_is_exact(exact[:-1] + " OR true)") is False
+
+    policy = {
+        "policyname": "customer_paper_identity_owner",
+        "permissive": "PERMISSIVE",
+        "cmd": "ALL",
+        "qual": exact,
+        "with_check": exact,
+        "roles": ["atlas_customer_paper"],
+    }
+    assert _identity_policy_validation_error(policy, "atlas_customer_paper") is None
+    assert _identity_policy_validation_error(
+        {**policy, "roles": ["atlas_customer_paper", "PUBLIC"]},
+        "atlas_customer_paper",
+    ) == "ROLE"
+
+
+def test_paper_identity_create_is_auth_scoped_and_idempotent(monkeypatch):
+    auth_user_id = "8e9c7e76-f8b6-4caa-96c4-0e451f4e2fb7"
+    expected_customer_id = 8100000000000000000
+
+    class Result:
+        def __init__(self, row=None, scalar=None):
+            self.row = row
+            self.scalar = scalar
+
+        def first(self):
+            return self.row
+
+        def scalar_one_or_none(self):
+            return self.scalar
+
+    class Connection:
+        def __init__(self, *, created):
+            self.created = created
+            self.settings = []
+            self.statements = []
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return False
+
+        async def execute(self, statement, params=None):
+            query = str(statement)
+            params = params or {}
+            self.statements.append((query, params))
+            if "set_config('app.auth_user_id'" in query:
+                self.settings.append(params["auth_user_id"])
+                return Result()
+            if "INSERT INTO customer_paper.identities" in query:
+                return Result(row=(expected_customer_id,) if self.created else None)
+            if "SELECT customer_id" in query:
+                return Result(scalar=expected_customer_id)
+            raise AssertionError(f"Unexpected identity query: {query}")
+
+    class Engine:
+        def __init__(self, *, created):
+            self.connection = Connection(created=created)
+            self.disposed = False
+
+        def begin(self):
+            return self.connection
+
+        async def dispose(self):
+            self.disposed = True
+
+    async def readiness():
+        return {"status": "PASS"}
+
+    monkeypatch.setattr(paper_ledger, "_assert_customer_paper_ready", readiness)
+
+    created_engine = Engine(created=True)
+    monkeypatch.setattr(paper_ledger, "_paper_engine", lambda: created_engine)
+    created = asyncio.run(
+        paper_ledger.get_or_create_customer_paper_identity(auth_user_id=auth_user_id)
+    )
+    assert created == {"customer_id": expected_customer_id, "created": True}
+    assert created_engine.connection.settings == [auth_user_id]
+    assert created_engine.disposed is True
+
+    existing_engine = Engine(created=False)
+    monkeypatch.setattr(paper_ledger, "_paper_engine", lambda: existing_engine)
+    existing = asyncio.run(
+        paper_ledger.get_or_create_customer_paper_identity(auth_user_id=auth_user_id)
+    )
+    assert existing == {"customer_id": expected_customer_id, "created": False}
+    assert existing_engine.connection.settings == [auth_user_id]
+    assert existing_engine.disposed is True
+
+
+def test_paper_identity_lookup_is_read_only_and_requires_a_valid_auth_uuid(monkeypatch):
+    auth_user_id = "8e9c7e76-f8b6-4caa-96c4-0e451f4e2fb7"
+    expected_customer_id = 8100000000000000001
+
+    class Result:
+        def scalar_one_or_none(self):
+            return expected_customer_id
+
+    class Connection:
+        def __init__(self):
+            self.settings = []
+            self.queries = []
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return False
+
+        async def execute(self, statement, params=None):
+            query = str(statement)
+            params = params or {}
+            self.queries.append(query)
+            if "set_config('app.auth_user_id'" in query:
+                self.settings.append(params["auth_user_id"])
+                return Result()
+            if "SELECT customer_id" in query:
+                return Result()
+            raise AssertionError("Read-only identity lookup attempted a write")
+
+    class Engine:
+        def __init__(self):
+            self.connection = Connection()
+            self.disposed = False
+
+        def begin(self):
+            return self.connection
+
+        async def dispose(self):
+            self.disposed = True
+
+    async def readiness():
+        return {"status": "PASS"}
+
+    monkeypatch.setattr(paper_ledger, "_assert_customer_paper_ready", readiness)
+    engine = Engine()
+    monkeypatch.setattr(paper_ledger, "_paper_engine", lambda: engine)
+
+    customer_id = asyncio.run(
+        paper_ledger.get_customer_paper_identity(auth_user_id=auth_user_id)
+    )
+    assert customer_id == expected_customer_id
+    assert engine.connection.settings == [auth_user_id]
+    assert not any("INSERT" in query.upper() for query in engine.connection.queries)
+    assert engine.disposed is True
+
+    with pytest.raises(ValueError):
+        asyncio.run(paper_ledger.get_customer_paper_identity(auth_user_id="legacy-not-a-uuid"))
+
+
 @pytest.mark.postgres
 @pytest.mark.skipif(
     not (os.getenv("ATLAS_PAPER_TEST_DATABASE_URL") and os.getenv("ATLAS_PAPER_PRIMARY_TEST_DATABASE_URL")),
@@ -1712,3 +1913,87 @@ def test_reversing_sell_cannot_restore_exposure_above_shared_risk_budget(monkeyp
         assert restored_quantities["BTC/USDT"] == Decimal("1.000000000000000000")
 
     asyncio.run(run())
+
+def test_customer_paper_workspace_preference_upsert_binds_static_sql_and_only_updates_requested_fields(monkeypatch):
+    captured = {}
+
+    class Result:
+        def mappings(self):
+            return self
+
+        def one(self):
+            return {
+                "reduce_motion": False,
+                "compact_markets": False,
+                "touch_feedback": True,
+                "mobile_default_timeframe_days": 30,
+                "mobile_chart_crosshair_enabled": False,
+            }
+
+    class Connection:
+        async def execute(self, statement, parameters=None):
+            statement_text = str(statement)
+            if "set_config('app.customer_id'" in statement_text:
+                captured["tenant_context"] = parameters
+                return None
+            captured["statement"] = statement_text
+            captured["parameters"] = parameters
+            return Result()
+
+    class Transaction:
+        async def __aenter__(self):
+            return Connection()
+
+        async def __aexit__(self, *_args):
+            return False
+
+    class Engine:
+        def begin(self):
+            return Transaction()
+
+        async def dispose(self):
+            captured["disposed"] = True
+
+    async def ready():
+        captured["ready"] = True
+
+    monkeypatch.setattr(paper_ledger, "_assert_customer_paper_ready", ready)
+    monkeypatch.setattr(paper_ledger, "_paper_engine", lambda: Engine())
+
+    result = asyncio.run(
+        paper_ledger.update_customer_paper_workspace_preferences(
+            customer_id=314,
+            updates={"mobile_chart_crosshair_enabled": False},
+        )
+    )
+
+    statement = captured["statement"]
+    parameters = captured["parameters"]
+    assert "ON CONFLICT (customer_id) DO UPDATE SET" in statement
+    assert "CASE WHEN :update_reduce_motion" in statement
+    assert "CASE WHEN :update_mobile_default_timeframe_days" in statement
+    assert parameters["customer_id"] == 314
+    assert parameters["reduce_motion"] is False
+    assert parameters["compact_markets"] is False
+    assert parameters["touch_feedback"] is True
+    assert parameters["mobile_default_timeframe_days"] == 30
+    assert parameters["mobile_chart_crosshair_enabled"] is False
+    assert parameters["update_reduce_motion"] is False
+    assert parameters["update_compact_markets"] is False
+    assert parameters["update_touch_feedback"] is False
+    assert parameters["update_mobile_default_timeframe_days"] is False
+    assert parameters["update_mobile_chart_crosshair_enabled"] is True
+    assert captured["tenant_context"] == {"customer_id": "314"}
+    assert captured["disposed"] is True
+    assert captured["ready"] is True
+    assert result == {
+        "configured": True,
+        "preferences": {
+            "reduce_motion": False,
+            "compact_markets": False,
+            "touch_feedback": True,
+            "mobile_default_timeframe_days": 30,
+            "mobile_chart_crosshair_enabled": False,
+        },
+    }
+

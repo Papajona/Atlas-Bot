@@ -1,6 +1,8 @@
 """Native AI veto/composer hardening. Pure-Python: no network, no app settings."""
 from datetime import datetime, timedelta, timezone
 
+import pytest
+
 from app.native_ai import (
     NativeAIError,
     NativeAIInputError,
@@ -124,3 +126,144 @@ def test_health_check_exercises_pass_and_fail_paths():
     report = native_ai_health_check()
     assert report["status"] == "PASS" and report["network_calls"] == 0
     assert all(report["checks"].values())
+
+
+def test_benchmark_dataset_loader_rejects_invalid_expected_label_domains(tmp_path):
+    import json
+
+    from scripts.eval_native_ai import _load_dataset
+
+    invalid_expectations = [
+        {"asset": "equity"},
+        {"direction": "SIDEWAYS"},
+        {"strategy_family": "SCALPING"},
+        {"timeframes": [""]},
+        {"timeframes": ["2h"]},
+        {"timeframes": ["8h"]},
+        {"timeframes": ["two hours"]},
+        {"timeframes": [1]},
+        {"timeframes": ["1h", "1h"]},
+        {"risk_per_trade": True},
+        {"risk_per_trade": 0.5},
+        {"risk_per_trade": float("nan")},
+        {"stop_loss_atr": 0},
+        {"take_profit_rr": 11},
+        {"risk_per_trade": 10 ** 400},
+        {"stop_loss_atr": 10 ** 400},
+        {"symbol": "BTC USDT"},
+        {"sessions": [""]},
+        {"sessions": ["ASIA"] * 9},
+    ]
+    for index, expectation in enumerate(invalid_expectations):
+        path = tmp_path / f"invalid-{index}.json"
+        path.write_text(json.dumps([{
+            "id": f"case-{index}",
+            "prompt": "BTC trend on 1h",
+            "expect": expectation,
+        }]), encoding="utf-8")
+        with pytest.raises(ValueError, match="invalid|invalid.*labels|label"):
+            _load_dataset(path)
+
+
+def test_benchmark_dataset_loader_accepts_only_supported_timeframe_labels(tmp_path):
+    import json
+
+    from scripts.eval_native_ai import _load_dataset
+
+    path = tmp_path / "valid-labels.json"
+    path.write_text(json.dumps([{
+        "id": "valid-case",
+        "prompt": "BTC trend on 1h",
+        "expect": {
+            "asset": "crypto",
+            "symbol": "BTC/USDT",
+            "direction": "LONG",
+            "strategy_family": "TREND",
+            "timeframes": ["5m", "4h"],
+            "risk_per_trade": 0.005,
+            "stop_loss_atr": None,
+            "take_profit_rr": 3,
+            "sessions": ["LONDON", "NEW_YORK"],
+        },
+    }]), encoding="utf-8")
+    cases, metadata, fingerprint = _load_dataset(path)
+    assert len(cases) == 1
+    assert metadata["dataset_type"] == "user_supplied_unverified"
+    assert len(fingerprint) == 64
+    assert cases[0]["expect"]["timeframes"] == ["5m", "4h"]
+
+
+def test_benchmark_numeric_comparison_rejects_huge_values_without_overflow():
+    from scripts.eval_native_ai import _close
+
+    huge = 10 ** 400
+    assert _close(0.005, 0.005)
+    assert not _close(huge, 0.005)
+    assert not _close(0.005, huge)
+
+
+def test_benchmark_timeframe_validation_uses_the_application_contract():
+    from app.strategy_ai import ALLOWED_TIMEFRAMES
+    from scripts.eval_native_ai import _validate_expected_labels
+
+    for timeframe in ALLOWED_TIMEFRAMES:
+        _validate_expected_labels("supported", {"timeframes": [timeframe]})
+
+    for timeframe in ("2h", "8h"):
+        with pytest.raises(ValueError, match="timeframe"):
+            _validate_expected_labels("unsupported", {"timeframes": [timeframe]})
+
+
+def test_benchmark_loader_wraps_python_huge_integer_json_parse_limit(tmp_path):
+    from scripts.eval_native_ai import _load_dataset
+
+    path = tmp_path / "oversized-integer.json"
+    huge_integer = "9" * 5000
+    path.write_text(
+        '[{"id":"case-1","prompt":"test","expect":{"risk_per_trade":'
+        + huge_integer
+        + "}}]",
+        encoding="utf-8",
+    )
+
+    with pytest.raises(ValueError, match="Dataset must be valid UTF-8 JSON"):
+        _load_dataset(path)
+
+
+def test_benchmark_scoring_rejects_huge_integer_without_overflow():
+    from scripts.eval_native_ai import _score_case
+
+    checks, failures = _score_case(
+        {"id": "huge-label", "expect": {"risk_per_trade": 10 ** 400}},
+        {"risk_per_trade": 0.005},
+        check_contract=False,
+    )
+
+    assert checks == [{"field": "risk_per_trade", "passed": False}]
+    assert failures == ["field mismatch: risk_per_trade"]
+
+def test_documented_benchmark_command_runs_from_repository_root_without_pythonpath():
+    import json
+    import os
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    repo_root = Path(__file__).resolve().parents[1]
+    environment = os.environ.copy()
+    environment.pop("PYTHONPATH", None)
+    result = subprocess.run(
+        [sys.executable, "scripts/eval_native_ai.py", "--json"],
+        cwd=repo_root,
+        env=environment,
+        capture_output=True,
+        text=True,
+        timeout=90,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    report = json.loads(result.stdout)
+    assert report["network_calls"] == 0
+    assert report["cases"] > 0
+    assert report["dataset"]["source"] == "repository_fixture"
+

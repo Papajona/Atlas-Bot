@@ -18,7 +18,7 @@ def test_start_path_schedules_next_cycle_after_initial_run():
     end = src.index('@app.', start + 10)
     chunk = src[start:end]
     assert 'existing_bot.next_run_at = datetime.now(timezone.utc)' in chunk
-    assert 'row.next_run_at = now2 + __import__("datetime").timedelta' in chunk
+    assert 'row.next_run_at = now2 + timedelta(seconds=max(60, row.interval_seconds))' in chunk
 
 def test_challenger_cannot_materially_degrade_incumbent():
     src = (ROOT / 'app' / 'adaptive_bot.py').read_text()
@@ -56,9 +56,17 @@ def test_controller_runs_real_cycle_and_preserves_invalid_risk_stop(monkeypatch)
         last_error="",
         consecutive_errors=0,
     )
-    profile = SimpleNamespace(id=7, status="ACTIVE")
+    profile = SimpleNamespace(
+        id=7,
+        status="ACTIVE",
+        auth_user_id="11111111-2222-4333-8444-555555555555",
+        email="active-customer@example.test",
+    )
     account = SimpleNamespace(id=11, status="ACTIVE", equity=10000.0)
     state = SimpleNamespace(kill_switch=False, live_enabled=False)
+
+    async def no_legacy_identity_conflict(_db, _auth_user_id, _email, **_kwargs):
+        return False
 
     class FakeQueryResult:
         def scalars(self):
@@ -110,6 +118,7 @@ def test_controller_runs_real_cycle_and_preserves_invalid_risk_stop(monkeypatch)
         raise asyncio.CancelledError()
 
     monkeypatch.setattr(main_module, "SessionLocal", lambda: FakeSession())
+    monkeypatch.setattr(main_module, "_legacy_customer_email_conflict", no_legacy_identity_conflict)
     monkeypatch.setattr(main_module, "_record_adaptive_decision_memory", capture_decision_memory)
     monkeypatch.setattr(main_module, "acquire_lock", return_true)
     monkeypatch.setattr(main_module, "refresh_lock", return_true)

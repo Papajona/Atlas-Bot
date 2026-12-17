@@ -24,6 +24,7 @@ from .correlation_risk import RISK_GROUPS, shares_risk_budget
 from .customer_paper_ledger import (
     CustomerPaperIdempotencyConflict,
     CustomerPaperLedgerBlocked,
+    CustomerPaperLedgerInvariantError,
     _assert_customer_paper_ready,
     _paper_engine,
     _validated_paper_journal,
@@ -251,7 +252,7 @@ async def _append_journal_on_connection(
                 "account_code": code,
             })).first()
         if account is None:
-            raise CustomerPaperLedgerBlocked("paper account insert/read failed under tenant policy")
+            raise CustomerPaperLedgerInvariantError("paper account insert/read failed under tenant policy")
         account_ids[code] = int(account[0])
 
     for line in payload["lines"]:
@@ -720,7 +721,7 @@ async def register_customer_paper_market_bar(
                 """
             ), {"bar_key": bar_key})).mappings().first()
             if row is None:
-                raise CustomerPaperLedgerBlocked("market bar budget could not be read after insert")
+                raise CustomerPaperLedgerInvariantError("market bar budget could not be read after insert")
             same_bar = (
                 str(row["venue"]) == normalized_venue
                 and str(row["market_type"]) == "spot"
@@ -740,7 +741,7 @@ async def register_customer_paper_market_bar(
             ), {"bar_key": bar_key})).scalar_one())
             available = capacity - consumed
             if available < 0:
-                raise CustomerPaperLedgerBlocked("persisted market-bar allocations exceed their capacity")
+                raise CustomerPaperLedgerInvariantError("persisted market-bar allocations exceed their capacity")
         return {
             "status": "APPENDED" if inserted is not None else "REPLAYED",
             "bar_key": bar_key,
@@ -1112,7 +1113,7 @@ async def record_customer_paper_fill(
                         available = Decimal(budget["capacity"]) - consumed
                         remaining = order_quantity - total_filled
                         if available < 0 or remaining < 0:
-                            raise CustomerPaperLedgerBlocked("paper bar allocation or order fill totals are inconsistent")
+                            raise CustomerPaperLedgerInvariantError("paper bar allocation or order fill totals are inconsistent")
                         amount = min(requested_amount, remaining, available)
                         if amount <= 0:
                             return {
@@ -1141,12 +1142,12 @@ async def record_customer_paper_fill(
 
                     if side == "BUY":
                         if not risk_budget_lock_keys:
-                            raise CustomerPaperLedgerBlocked(
+                            raise CustomerPaperLedgerInvariantError(
                                 "customer risk-budget lock was not acquired before the BUY transaction"
                             )
                         cap = Decimal(str(settings.correlation_group_cap_usd))
                         if not cap.is_finite() or cap < 0:
-                            raise CustomerPaperLedgerBlocked("correlation-group cap is not a finite non-negative amount")
+                            raise CustomerPaperLedgerInvariantError("correlation-group cap is not a finite non-negative amount")
                         latest_positions = (await conn.execute(text("""
                             SELECT DISTINCT ON (venue, market_type, symbol)
                                    venue, market_type, symbol, quantity_after, average_entry_after
@@ -1161,14 +1162,14 @@ async def record_customer_paper_fill(
                                 continue
                             current_quantity = Decimal(str(current_position["quantity_after"] or "0"))
                             if not current_quantity.is_finite():
-                                raise CustomerPaperLedgerBlocked(
+                                raise CustomerPaperLedgerInvariantError(
                                     "current correlation-group position quantity is not finite"
                                 )
                             if current_quantity == 0:
                                 continue
                             average_entry = Decimal(str(current_position["average_entry_after"] or "0"))
                             if not average_entry.is_finite() or average_entry <= 0:
-                                raise CustomerPaperLedgerBlocked(
+                                raise CustomerPaperLedgerInvariantError(
                                     "current correlation-group position has no valid entry valuation"
                                 )
                             mark_key = (
@@ -1178,11 +1179,11 @@ async def record_customer_paper_fill(
                             )
                             raw_mark = (group_mark_prices or {}).get(mark_key)
                             if raw_mark is None:
-                                raise CustomerPaperLedgerBlocked(
+                                raise CustomerPaperMarkVerificationError(
                                     "current mark is missing for an open correlation-group position; refusing to add exposure"
                                 )
                             if not isinstance(raw_mark, Mapping):
-                                raise CustomerPaperLedgerBlocked(
+                                raise CustomerPaperMarkVerificationError(
                                     "current correlation-group position mark must include a price and quote timestamp"
                                 )
                             try:
@@ -1194,11 +1195,11 @@ async def record_customer_paper_fill(
                                     raw_quote_timestamp.replace("Z", "+00:00")
                                 )
                             except (InvalidOperation, TypeError, ValueError) as exc:
-                                raise CustomerPaperLedgerBlocked(
+                                raise CustomerPaperMarkVerificationError(
                                     "current correlation-group position mark or quote timestamp is invalid"
                                 ) from exc
                             if mark_timestamp.tzinfo is None or mark_timestamp.utcoffset() is None:
-                                raise CustomerPaperLedgerBlocked(
+                                raise CustomerPaperMarkVerificationError(
                                     "current correlation-group position mark timestamp must be timezone-aware"
                                 )
                             mark_age_seconds = (
@@ -1206,11 +1207,11 @@ async def record_customer_paper_fill(
                                 - mark_timestamp.astimezone(timezone.utc)
                             ).total_seconds()
                             if mark_age_seconds < -1.0 or mark_age_seconds > 5.0:
-                                raise CustomerPaperLedgerBlocked(
+                                raise CustomerPaperMarkVerificationError(
                                     "current correlation-group position mark is stale or from the future"
                                 )
                             if not mark_price.is_finite() or mark_price <= 0:
-                                raise CustomerPaperLedgerBlocked(
+                                raise CustomerPaperMarkVerificationError(
                                     "current correlation-group position mark is not finite and positive"
                                 )
                             # A price drop must not free cap headroom below the booked entry cost.
@@ -1474,7 +1475,7 @@ async def record_customer_paper_fill(
                                 {"lock_key": risk_lock_key},
                             )).scalar_one()
                             if not unlocked:
-                                raise CustomerPaperLedgerBlocked(
+                                raise CustomerPaperLedgerInvariantError(
                                     "customer risk-budget advisory lock could not be released"
                                 )
                         await conn.commit()
@@ -1683,7 +1684,7 @@ async def list_open_customer_paper_orders(*, customer_id: int) -> list[dict[str,
             rows = (await conn.execute(text(
                 """
                 SELECT o.id AS order_id, o.client_order_id, o.venue, o.market_type, o.symbol, o.side,
-                       o.quantity, o.metadata_json,
+                       o.order_type, o.limit_price, o.quantity, o.metadata_json,
                        COALESCE(f.filled_quantity,0) AS filled_quantity, e.event_type AS status
                 FROM customer_paper.orders o
                 LEFT JOIN LATERAL (
@@ -1718,12 +1719,99 @@ async def list_open_customer_paper_orders(*, customer_id: int) -> list[dict[str,
                 "market_type": str(row["market_type"]),
                 "symbol": str(row["symbol"]),
                 "side": str(row["side"]),
+                "order_type": str(row["order_type"]),
+                "limit_price": (
+                    _fmt(Decimal(row["limit_price"]))
+                    if row["limit_price"] is not None else None
+                ),
                 "quantity": _fmt(Decimal(row["quantity"])),
                 "filled_quantity": _fmt(Decimal(row["filled_quantity"] or 0)),
                 "status": str(row["status"]),
                 "metadata": metadata,
             })
         return orders
+    finally:
+        await engine.dispose()
+
+
+async def list_customer_paper_order_history(
+    *, customer_id: int, limit: int = 50
+) -> list[dict[str, Any]]:
+    """Return recent tenant-scoped paper orders with durable fill totals for test review."""
+    customer_id = _customer_id(customer_id)
+    if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 100:
+        raise ValueError("order history limit must be an integer between 1 and 100")
+    await _assert_customer_paper_ready()
+    engine = _paper_engine()
+    try:
+        async with engine.begin() as conn:
+            await _set_tenant(conn, customer_id)
+            rows = (await conn.execute(text(
+                """
+                SELECT
+                    o.id AS order_id, o.client_order_id, o.venue, o.market_type,
+                    o.symbol, o.side, o.order_type, o.quantity, o.limit_price,
+                    o.currency, o.metadata_json, o.created_at::text AS created_at,
+                    COALESCE(e.event_type, 'UNKNOWN') AS status,
+                    e.created_at::text AS status_changed_at,
+                    COALESCE(f.filled_quantity, 0) AS filled_quantity,
+                    COALESCE(f.fill_count, 0) AS fill_count,
+                    f.average_fill_price
+                FROM customer_paper.orders AS o
+                LEFT JOIN LATERAL (
+                    SELECT event_type, created_at
+                    FROM customer_paper.order_events
+                    WHERE customer_id = o.customer_id AND order_id = o.id
+                    ORDER BY id DESC
+                    LIMIT 1
+                ) AS e ON true
+                LEFT JOIN LATERAL (
+                    SELECT
+                        SUM(quantity) AS filled_quantity,
+                        COUNT(*) AS fill_count,
+                        SUM(quantity * price) / NULLIF(SUM(quantity), 0) AS average_fill_price
+                    FROM customer_paper.fills
+                    WHERE customer_id = o.customer_id AND order_id = o.id
+                ) AS f ON true
+                WHERE o.customer_id = :customer_id
+                ORDER BY o.created_at DESC, o.client_order_id DESC
+                LIMIT :limit
+                """
+            ), {"customer_id": customer_id, "limit": limit})).mappings().all()
+        history: list[dict[str, Any]] = []
+        for row in rows:
+            raw_metadata = row["metadata_json"]
+            if isinstance(raw_metadata, str):
+                try:
+                    raw_metadata = json.loads(raw_metadata)
+                except ValueError:
+                    raw_metadata = {}
+            metadata = dict(raw_metadata) if isinstance(raw_metadata, Mapping) else {}
+            quantity = Decimal(row["quantity"])
+            filled = Decimal(row["filled_quantity"] or 0)
+            limit_price = row["limit_price"]
+            average_fill_price = row["average_fill_price"]
+            history.append({
+                "order_id": str(row["order_id"]),
+                "client_order_id": str(row["client_order_id"]),
+                "venue": str(row["venue"]).lower(),
+                "market_type": str(row["market_type"]),
+                "symbol": str(row["symbol"]),
+                "side": str(row["side"]),
+                "order_type": str(row["order_type"]),
+                "quantity": _fmt(quantity),
+                "filled_quantity": _fmt(filled),
+                "remaining_quantity": _fmt(max(Decimal("0"), quantity - filled)),
+                "limit_price": _fmt(Decimal(limit_price)) if limit_price is not None else None,
+                "average_fill_price": _fmt(Decimal(average_fill_price)) if average_fill_price is not None else None,
+                "fill_count": int(row["fill_count"] or 0),
+                "currency": str(row["currency"]),
+                "status": str(row["status"] or "UNKNOWN"),
+                "created_at": _canonical_timestamp_text(row["created_at"]),
+                "status_changed_at": _canonical_timestamp_text(row["status_changed_at"]),
+                "metadata": metadata,
+            })
+        return history
     finally:
         await engine.dispose()
 
@@ -2000,7 +2088,7 @@ async def reverse_customer_paper_fill(
                     if restoring_sell:
                         cap = Decimal(str(settings.correlation_group_cap_usd))
                         if not cap.is_finite() or cap < 0:
-                            raise CustomerPaperLedgerBlocked(
+                            raise CustomerPaperLedgerInvariantError(
                                 "correlation-group cap is not a finite non-negative amount"
                             )
                         latest_positions = (await conn.execute(text("""
@@ -2031,13 +2119,13 @@ async def reverse_customer_paper_fill(
                                 average_entry = Decimal(str(fill["average_entry_before"]))
                                 restored_position_seen = True
                             if not current_quantity.is_finite():
-                                raise CustomerPaperLedgerBlocked(
+                                raise CustomerPaperLedgerInvariantError(
                                     "current correlation-group position quantity is not finite"
                                 )
                             if current_quantity == 0:
                                 continue
                             if not average_entry.is_finite() or average_entry <= 0:
-                                raise CustomerPaperLedgerBlocked(
+                                raise CustomerPaperLedgerInvariantError(
                                     "current correlation-group position has no valid entry valuation"
                                 )
                             mark_key = (
@@ -2083,7 +2171,7 @@ async def reverse_customer_paper_fill(
                                 average_entry, mark_price
                             )
                         if not restored_position_seen:
-                            raise CustomerPaperLedgerBlocked(
+                            raise CustomerPaperLedgerInvariantError(
                                 "the SELL position disappeared before its reversal risk check"
                             )
                         if projected_group_notional > cap:

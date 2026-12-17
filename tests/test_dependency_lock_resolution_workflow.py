@@ -36,11 +36,28 @@ def test_dependency_lock_candidates_are_hash_installed_before_publication():
     ).read_text(encoding="utf-8")
 
     runtime_install = workflow.index(
-        'python -m pip install --no-binary=multidict --require-hashes -r "$RUNNER_TEMP/requirements.lock"'
+        'python -m pip install --no-deps --no-binary=multidict --require-hashes -r "$RUNNER_TEMP/requirements.lock"'
     )
     dev_install = workflow.index(
-        'python -m pip install --no-binary=multidict --require-hashes -r "$RUNNER_TEMP/requirements-dev.lock"'
+        'python -m pip install --no-deps --no-binary=multidict --require-hashes -r "$RUNNER_TEMP/requirements-dev.lock"'
     )
     publish = workflow.index("Publish verified lock candidates and checksum")
     assert runtime_install < publish
     assert dev_install < publish
+
+def test_dependency_lock_resolution_strips_optional_ccxt_orjson_before_install():
+    workflow = (
+        Path(__file__).resolve().parents[1]
+        / ".github"
+        / "workflows"
+        / "dependency-lock-resolution.yml"
+    ).read_text(encoding="utf-8")
+
+    strip = workflow.index("--strip-lock \"$RUNNER_TEMP/requirements.lock\"")
+    record_hashes = workflow.index("Record generated lock hashes before dependency installation")
+    runtime_install = workflow.index("--no-deps --no-binary=multidict --require-hashes -r \"$RUNNER_TEMP/requirements.lock\"")
+    dev_install = workflow.index("--no-deps --no-binary=multidict --require-hashes -r \"$RUNNER_TEMP/requirements-dev.lock\"")
+    metadata_patch = workflow.index("ccxt_optional_json_policy.py --patch-installed-metadata")
+    pip_check = workflow.index("python -m pip check")
+
+    assert strip < record_hashes < runtime_install < dev_install < metadata_patch < pip_check

@@ -34,7 +34,7 @@ SELECT current_database() || '|' || current_user || '|' ||
        EXISTS (
           SELECT 1 FROM pg_roles r
           WHERE r.rolname='atlas_customer_paper'
-            AND r.rolcanlogin AND NOT r.rolsuper AND NOT r.rolinherit
+            AND NOT r.rolsuper AND NOT r.rolinherit
             AND NOT r.rolcreatedb AND NOT r.rolcreaterole
             AND NOT r.rolreplication AND NOT r.rolbypassrls
             AND NOT EXISTS (SELECT 1 FROM pg_auth_members m WHERE m.member=r.oid)
@@ -60,6 +60,173 @@ SELECT current_database() || '|' || current_user || '|' ||
 """
 
 ROLE_EXISTS_SQL = "SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname='atlas_customer_paper')::text;"
+ROLE_LOGIN_SQL = "SELECT COALESCE((SELECT rolcanlogin FROM pg_roles WHERE rolname='atlas_customer_paper'), false)::text;"
+SCHEMA_EXISTS_SQL = "SELECT (to_regnamespace('customer_paper') IS NOT NULL)::text;"
+DATABASE_CONNECT_SQL = "SELECT has_database_privilege('atlas_customer_paper', 'postgres', 'CONNECT')::text;"
+
+
+def _role_login_verified(readback: str) -> bool:
+    """Accept only an explicit PostgreSQL true value from the role read-back."""
+    return str(readback or "").strip().lower() in {"t", "true"}
+
+
+def _role_connect_verified(readback: str) -> bool:
+    """Accept only an explicit PostgreSQL true value for database CONNECT."""
+    return str(readback or "").strip().lower() in {"t", "true"}
+
+
+def _role_acl_repair_sql() -> str:
+    """Revoke stale public access and restore the exact paper allowlist if its schema exists."""
+    return """BEGIN;
+REVOKE ALL PRIVILEGES ON SCHEMA public FROM atlas_customer_paper;
+REVOKE ALL PRIVILEGES ON ALL TABLES IN SCHEMA public FROM atlas_customer_paper;
+REVOKE ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA public FROM atlas_customer_paper;
+REVOKE ALL PRIVILEGES ON ALL FUNCTIONS IN SCHEMA public FROM atlas_customer_paper;
+DO $revoke_public_column_acl$
+DECLARE
+    relation_row record;
+BEGIN
+    FOR relation_row IN
+        SELECT format('%I.%I', n.nspname, c.relname) AS qualified_name,
+               string_agg(format('%I', a.attname), ', ' ORDER BY a.attnum) AS column_names
+          FROM pg_class c
+          JOIN pg_namespace n ON n.oid = c.relnamespace
+          JOIN pg_attribute a ON a.attrelid = c.oid
+         WHERE n.nspname = 'public'
+           AND c.relkind IN ('r', 'p', 'v', 'f')
+           AND a.attnum > 0
+           AND NOT a.attisdropped
+         GROUP BY n.nspname, c.relname
+    LOOP
+        EXECUTE format(
+            'REVOKE ALL PRIVILEGES (%s) ON TABLE %s FROM atlas_customer_paper',
+            relation_row.column_names,
+            relation_row.qualified_name
+        );
+    END LOOP;
+END
+$revoke_public_column_acl$;
+
+DO $repair_paper_schema_acl$
+DECLARE
+    relation_row record;
+    policy_table text;
+    restricted_role text;
+    schema_owner text;
+BEGIN
+    -- A role may be activated before the base paper migrations are applied.
+    -- In that case the public ACL reset above is still useful, but paper-schema
+    -- statements must be skipped instead of aborting on a missing namespace.
+    IF to_regnamespace('customer_paper') IS NULL THEN
+        RETURN;
+    END IF;
+
+    SELECT pg_get_userbyid(nspowner)
+      INTO schema_owner
+      FROM pg_namespace
+     WHERE nspname = 'customer_paper';
+    IF schema_owner IS NULL THEN
+        RAISE EXCEPTION 'customer_paper schema owner is missing; refusing ACL repair';
+    END IF;
+
+    IF EXISTS (
+        SELECT 1
+          FROM pg_default_acl d
+          CROSS JOIN LATERAL aclexplode(d.defaclacl) acl
+         WHERE d.defaclrole = (SELECT oid FROM pg_roles WHERE rolname = schema_owner)
+           AND d.defaclnamespace = 0
+           AND d.defaclobjtype IN ('r', 'S', 'f')
+           AND (
+                acl.grantee = 0
+                OR acl.grantee IN (
+                    SELECT oid FROM pg_roles
+                     WHERE rolname IN ('anon','authenticated','service_role','atlas_paper_reader')
+                )
+           )
+    ) THEN
+        RAISE EXCEPTION 'schema owner has global default ACLs for paper-restricted roles; refusing ACL repair';
+    END IF;
+
+    EXECUTE format('ALTER DEFAULT PRIVILEGES FOR ROLE %I IN SCHEMA customer_paper REVOKE ALL ON TABLES FROM PUBLIC', schema_owner);
+    EXECUTE format('ALTER DEFAULT PRIVILEGES FOR ROLE %I IN SCHEMA customer_paper REVOKE ALL ON SEQUENCES FROM PUBLIC', schema_owner);
+    EXECUTE format('ALTER DEFAULT PRIVILEGES FOR ROLE %I IN SCHEMA customer_paper REVOKE ALL ON FUNCTIONS FROM PUBLIC', schema_owner);
+    EXECUTE 'REVOKE ALL PRIVILEGES ON SCHEMA customer_paper FROM PUBLIC';
+    EXECUTE 'REVOKE ALL PRIVILEGES ON ALL TABLES IN SCHEMA customer_paper FROM PUBLIC';
+    EXECUTE 'REVOKE ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA customer_paper FROM PUBLIC';
+    EXECUTE 'ALTER DEFAULT PRIVILEGES IN SCHEMA customer_paper REVOKE ALL ON TABLES FROM PUBLIC';
+    EXECUTE 'ALTER DEFAULT PRIVILEGES IN SCHEMA customer_paper REVOKE ALL ON SEQUENCES FROM PUBLIC';
+    EXECUTE 'ALTER DEFAULT PRIVILEGES IN SCHEMA customer_paper REVOKE ALL ON FUNCTIONS FROM PUBLIC';
+
+    EXECUTE 'REVOKE ALL PRIVILEGES ON SCHEMA customer_paper FROM atlas_customer_paper';
+    EXECUTE 'REVOKE ALL PRIVILEGES ON ALL TABLES IN SCHEMA customer_paper FROM atlas_customer_paper';
+    EXECUTE 'REVOKE ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA customer_paper FROM atlas_customer_paper';
+    EXECUTE 'REVOKE ALL PRIVILEGES ON ALL FUNCTIONS IN SCHEMA customer_paper FROM atlas_customer_paper';
+    EXECUTE format('ALTER DEFAULT PRIVILEGES FOR ROLE %I IN SCHEMA customer_paper REVOKE ALL ON TABLES FROM atlas_customer_paper', schema_owner);
+    EXECUTE format('ALTER DEFAULT PRIVILEGES FOR ROLE %I IN SCHEMA customer_paper REVOKE ALL ON SEQUENCES FROM atlas_customer_paper', schema_owner);
+    EXECUTE format('ALTER DEFAULT PRIVILEGES FOR ROLE %I IN SCHEMA customer_paper REVOKE ALL ON FUNCTIONS FROM atlas_customer_paper', schema_owner);
+    FOREACH restricted_role IN ARRAY ARRAY[
+        'anon', 'authenticated', 'service_role', 'atlas_paper_reader'
+    ] LOOP
+        IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = restricted_role) THEN
+            EXECUTE format('ALTER DEFAULT PRIVILEGES FOR ROLE %I IN SCHEMA customer_paper REVOKE ALL ON TABLES FROM %I', schema_owner, restricted_role);
+            EXECUTE format('ALTER DEFAULT PRIVILEGES FOR ROLE %I IN SCHEMA customer_paper REVOKE ALL ON SEQUENCES FROM %I', schema_owner, restricted_role);
+            EXECUTE format('ALTER DEFAULT PRIVILEGES FOR ROLE %I IN SCHEMA customer_paper REVOKE ALL ON FUNCTIONS FROM %I', schema_owner, restricted_role);
+        END IF;
+    END LOOP;
+
+    FOR relation_row IN
+        SELECT format('%I.%I', n.nspname, c.relname) AS qualified_name,
+               string_agg(format('%I', a.attname), ', ' ORDER BY a.attnum) AS column_names
+          FROM pg_class c
+          JOIN pg_namespace n ON n.oid = c.relnamespace
+          JOIN pg_attribute a ON a.attrelid = c.oid
+         WHERE n.nspname = 'customer_paper'
+           AND c.relkind IN ('r', 'p', 'v', 'f')
+           AND a.attnum > 0
+           AND NOT a.attisdropped
+         GROUP BY n.nspname, c.relname
+    LOOP
+        EXECUTE format(
+            'REVOKE ALL PRIVILEGES (%s) ON TABLE %s FROM atlas_customer_paper',
+            relation_row.column_names,
+            relation_row.qualified_name
+        );
+    END LOOP;
+
+    EXECUTE 'GRANT USAGE ON SCHEMA customer_paper TO atlas_customer_paper';
+    FOREACH policy_table IN ARRAY ARRAY[
+        'accounts','journals','journal_lines','orders','order_events','fills',
+        'position_events','equity_snapshots'
+    ] LOOP
+        IF to_regclass('customer_paper.' || quote_ident(policy_table)) IS NOT NULL THEN
+            EXECUTE format(
+                'GRANT SELECT, INSERT ON customer_paper.%I TO atlas_customer_paper',
+                policy_table
+            );
+        END IF;
+    END LOOP;
+    IF to_regclass('customer_paper.workspace_preferences') IS NOT NULL THEN
+        EXECUTE 'GRANT SELECT, INSERT, UPDATE ON customer_paper.workspace_preferences TO atlas_customer_paper';
+    END IF;
+    IF to_regclass('customer_paper.identities') IS NOT NULL THEN
+        EXECUTE 'GRANT SELECT, INSERT ON customer_paper.identities TO atlas_customer_paper';
+    END IF;
+    IF to_regclass('customer_paper.market_bar_budgets') IS NOT NULL THEN
+        EXECUTE 'GRANT SELECT, INSERT ON customer_paper.market_bar_budgets TO atlas_customer_paper';
+    END IF;
+    IF to_regclass('customer_paper.market_bar_allocations') IS NOT NULL THEN
+        EXECUTE 'GRANT SELECT, INSERT ON customer_paper.market_bar_allocations TO atlas_customer_paper';
+    END IF;
+    IF to_regprocedure('customer_paper.verify_market_bar_capacity_guards()') IS NOT NULL THEN
+        EXECUTE 'GRANT EXECUTE ON FUNCTION customer_paper.verify_market_bar_capacity_guards() TO atlas_customer_paper';
+    END IF;
+    EXECUTE 'GRANT USAGE ON ALL SEQUENCES IN SCHEMA customer_paper TO atlas_customer_paper';
+END
+$repair_paper_schema_acl$;
+GRANT CONNECT ON DATABASE postgres TO atlas_customer_paper;
+COMMIT;
+"""
+
 
 
 # CREATE ROLE authority does not automatically confer authority to grant CONNECT.
@@ -88,15 +255,21 @@ SELECT
   (SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
    WHERE n.nspname='customer_paper' AND c.relkind IN ('r','p')
      AND c.relname IN ('accounts','journals','journal_lines','orders','fills','order_events',
-                       'position_events','market_bar_budgets','market_bar_allocations')) || '|' ||
+                       'position_events','equity_snapshots','workspace_preferences','identities',
+                       'market_bar_budgets','market_bar_allocations')) || '|' ||
   (SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
    WHERE n.nspname='customer_paper' AND c.relkind IN ('r','p')
-     AND c.relname IN ('accounts','journals','journal_lines','orders','fills','order_events','position_events')
+     AND c.relname IN ('accounts','journals','journal_lines','orders','fills','order_events','position_events',
+                       'equity_snapshots','workspace_preferences','identities')
      AND c.relrowsecurity AND c.relforcerowsecurity) || '|' ||
   (SELECT count(*) FROM pg_policies WHERE schemaname='customer_paper') || '|' ||
   (SELECT count(*) FROM pg_policies
    WHERE schemaname='customer_paper' AND policyname='customer_paper_tenant'
-     AND tablename IN ('accounts','journals','journal_lines','orders','fills','order_events','position_events')) || '|' ||
+     AND tablename IN ('accounts','journals','journal_lines','orders','fills','order_events','position_events',
+                     'equity_snapshots','workspace_preferences')) || '|' ||
+  (SELECT count(*) FROM pg_policies
+   WHERE schemaname='customer_paper' AND policyname='customer_paper_identity_owner'
+     AND tablename='identities') || '|' ||
   (SELECT count(*) FROM pg_policies
    WHERE schemaname='customer_paper' AND policyname='customer_paper_bar_budget_backend'
      AND tablename IN ('market_bar_budgets','market_bar_allocations')) || '|' ||
@@ -107,7 +280,11 @@ SELECT
    WHERE n.nspname='customer_paper' AND c.relkind='S') || '|' ||
   (SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
    WHERE n.nspname='customer_paper' AND c.relkind='S'
-     AND has_sequence_privilege('atlas_customer_paper',c.oid,'USAGE')) || '|' ||
+     AND CASE
+           WHEN c.relkind='S'
+           THEN has_sequence_privilege('atlas_customer_paper',c.oid,'USAGE')
+           ELSE false
+         END) || '|' ||
   (NOT EXISTS (
     SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
     WHERE n.nspname='public'
@@ -127,14 +304,20 @@ SELECT
              THEN has_table_privilege('atlas_customer_paper',c.oid,'MAINTAIN')
              ELSE false
            END))
-  ))::text || '|' ||
+  )::text || '|' ||
   (NOT EXISTS (
     SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
     WHERE n.nspname='customer_paper' AND c.relkind IN ('r','p')
       AND (
         NOT has_table_privilege('atlas_customer_paper',c.oid,'SELECT')
         OR NOT has_table_privilege('atlas_customer_paper',c.oid,'INSERT')
-        OR has_table_privilege('atlas_customer_paper',c.oid,'UPDATE')
+        OR (
+          (c.relname = 'workspace_preferences'
+            AND NOT has_table_privilege('atlas_customer_paper',c.oid,'UPDATE'))
+          OR
+          (c.relname <> 'workspace_preferences'
+            AND has_table_privilege('atlas_customer_paper',c.oid,'UPDATE'))
+        )
         OR has_table_privilege('atlas_customer_paper',c.oid,'DELETE')
         OR has_table_privilege('atlas_customer_paper',c.oid,'TRUNCATE')
         OR has_table_privilege('atlas_customer_paper',c.oid,'REFERENCES')
@@ -228,19 +411,55 @@ def _connection_env(database_url: str, expected_ref: str, passfile: Path) -> dic
     return env
 
 
-def _role_setup_sql(password: str) -> str:
-    """Create the restricted role under Supabase's managed CREATEROLE behavior."""
+def _role_setup_sql(password: str, *, create_role: bool = True) -> str:
+    """Provision LOGIN only after the migration-created NOLOGIN role is verified."""
     escaped_password = password.replace("'", "''")
+    if create_role:
+        role_ddl = (
+            "CREATE ROLE atlas_customer_paper LOGIN NOINHERIT NOBYPASSRLS "
+            "NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION;\n"
+        )
+    else:
+        role_ddl = (
+            "ALTER ROLE atlas_customer_paper LOGIN NOINHERIT NOBYPASSRLS "
+            "NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION;\n"
+        )
     return (
         "BEGIN;\n"
-        "CREATE ROLE atlas_customer_paper LOGIN NOINHERIT NOBYPASSRLS "
-        "NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION;\n"
-        # Supabase adds postgres as a non-inheriting, non-settable ADMIN OPTION
-        # member, granted by supabase_admin. The postgres role cannot revoke that
-        # platform-managed membership; IDENTITY_SQL validates its safe shape.
-        f"ALTER ROLE atlas_customer_paper PASSWORD '{escaped_password}';\n"
-        "GRANT CONNECT ON DATABASE postgres TO atlas_customer_paper;\n"
-        "COMMIT;\n"
+        + role_ddl
+        # Supabase may add postgres as a non-inheriting, non-settable ADMIN OPTION
+        # member, granted by supabase_admin. IDENTITY_SQL validates its safe shape.
+        + f"ALTER ROLE atlas_customer_paper PASSWORD '{escaped_password}';\n"
+        + "REVOKE ALL PRIVILEGES ON SCHEMA public FROM atlas_customer_paper;\n"
+        + "REVOKE ALL PRIVILEGES ON ALL TABLES IN SCHEMA public FROM atlas_customer_paper;\n"
+        + "REVOKE ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA public FROM atlas_customer_paper;\n"
+        + "REVOKE ALL PRIVILEGES ON ALL FUNCTIONS IN SCHEMA public FROM atlas_customer_paper;\n"
+        + "DO $revoke_public_column_acl$\n"
+        + "DECLARE\n"
+        + "    relation_row record;\n"
+        + "BEGIN\n"
+        + "    FOR relation_row IN\n"
+        + "        SELECT format('%I.%I', n.nspname, c.relname) AS qualified_name,\n"
+        + "               string_agg(format('%I', a.attname), ', ' ORDER BY a.attnum) AS column_names\n"
+        + "          FROM pg_class c\n"
+        + "          JOIN pg_namespace n ON n.oid = c.relnamespace\n"
+        + "          JOIN pg_attribute a ON a.attrelid = c.oid\n"
+        + "         WHERE n.nspname = 'public'\n"
+        + "           AND c.relkind IN ('r', 'p', 'v', 'f')\n"
+        + "           AND a.attnum > 0\n"
+        + "           AND NOT a.attisdropped\n"
+        + "         GROUP BY n.nspname, c.relname\n"
+        + "    LOOP\n"
+        + "        EXECUTE format(\n"
+        + "            'REVOKE ALL PRIVILEGES (%s) ON TABLE %s FROM atlas_customer_paper',\n"
+        + "            relation_row.column_names,\n"
+        + "            relation_row.qualified_name\n"
+        + "        );\n"
+        + "    END LOOP;\n"
+        + "END\n"
+        + "$revoke_public_column_acl$;\n"
+        + "GRANT CONNECT ON DATABASE postgres TO atlas_customer_paper;\n"
+        + "COMMIT;\n"
     )
 
 def _psql(env: dict[str, str], *args: str) -> str:
@@ -256,6 +475,69 @@ def _psql(env: dict[str, str], *args: str) -> str:
         message = result.stderr.strip().splitlines()
         raise RuntimeError("psql failed: " + (message[-1] if message else "database operation failed"))
     return result.stdout.strip()
+
+
+def _run_role_acl_repair(env: dict[str, str], temporary: Path) -> None:
+    """Revoke stale grants and restore the narrow paper allowlist without password rotation."""
+    with tempfile.NamedTemporaryFile(
+        mode="w",
+        encoding="utf-8",
+        prefix="atlas-paper-acl-",
+        suffix=".sql",
+        dir=temporary,
+        delete=False,
+    ) as repair_file:
+        repair_file.write(_role_acl_repair_sql())
+        repair_file.flush()
+        os.fchmod(repair_file.fileno(), 0o600)
+        repair_path = Path(repair_file.name)
+    try:
+        _psql(env, "-f", str(repair_path))
+    finally:
+        repair_path.unlink(missing_ok=True)
+
+
+def _schema_verification_checks(verification: list[str]) -> dict[str, bool]:
+    """Turn the 14 read-only SQL observations into fail-closed provisioning gates."""
+    if len(verification) != 14:
+        raise RuntimeError(
+            "Schema DDL ran, but post-DDL verification output was incomplete; keep feature disabled"
+        )
+    (
+        table_count,
+        expected_table_count,
+        forced_rls_count,
+        policy_count,
+        tenant_policy_count,
+        identity_policy_count,
+        backend_policy_count,
+        schema_usage,
+        schema_create_denied,
+        public_create_denied,
+        sequence_count,
+        sequence_usage_count,
+        real_tables_denied,
+        paper_table_privileges_safe,
+    ) = verification
+    def truth(value: str) -> bool:
+        return value.strip().lower() in {"true", "t"}
+    return {
+        "twelve_paper_tables_only": table_count == "12" and expected_table_count == "12",
+        "forced_rls_on_ten_customer_tables": forced_rls_count == "10",
+        "twelve_expected_policies": policy_count == "12",
+        "tenant_policy_on_nine_customer_tables": tenant_policy_count == "9",
+        "auth_uuid_identity_policy": identity_policy_count == "1",
+        "backend_policy_on_two_capacity_tables": backend_policy_count == "2",
+        "paper_schema_usage": truth(schema_usage),
+        "paper_schema_create_denied": truth(schema_create_denied),
+        "public_schema_create_denied": truth(public_create_denied),
+        "six_identity_sequences_only": sequence_count == "6",
+        "all_identity_sequences_have_usage": sequence_usage_count == "6",
+        "real_money_table_privileges_denied": truth(real_tables_denied),
+        "paper_tables_allow_only_select_insert_and_preferences_update": truth(
+            paper_table_privileges_safe
+        ),
+    }
 
 
 def main() -> int:
@@ -317,15 +599,45 @@ def main() -> int:
         if args.setup_role:
             role_exists = _psql(env, "-c", ROLE_EXISTS_SQL).strip().lower() in {"t", "true"}
             if role_exists:
-                raise RuntimeError("atlas_customer_paper already exists; inspect its attributes/ACLs instead of replacing its password")
+                if paper_role_ok.strip().lower() not in {"true", "t"}:
+                    raise RuntimeError("Refusing login provisioning: existing atlas_customer_paper role has unsafe attributes or memberships")
+                already_login = _role_login_verified(_psql(env, "-c", ROLE_LOGIN_SQL))
+                if already_login:
+                    if can_manage_roles.strip().lower() not in {"true", "t"}:
+                        raise RuntimeError("Refusing ACL repair: current database role lacks CREATEROLE/SUPERUSER authority")
+                    grant_authority = _psql(env, "-c", ROLE_GRANT_AUTHORITY_SQL).strip().lower()
+                    if grant_authority not in {"true", "t"}:
+                        raise RuntimeError("Refusing ACL repair: current database role cannot grant database CONNECT")
+                    # Repair an activated role in place; preserve its current password and
+                    # Secret Manager URL; restore schema grants and the database CONNECT privilege.
+                    _run_role_acl_repair(env, Path(temporary))
+                    repaired_identity = _psql(env, "-c", IDENTITY_SQL).split("|")
+                    login_verified = _role_login_verified(_psql(env, "-c", ROLE_LOGIN_SQL))
+                    connect_verified = _role_connect_verified(_psql(env, "-c", DATABASE_CONNECT_SQL))
+                    if (
+                        len(repaired_identity) != 7
+                        or repaired_identity[5].strip().lower() not in {"true", "t"}
+                        or not login_verified
+                        or not connect_verified
+                    ):
+                        raise RuntimeError("Existing paper role ACL repair did not pass safe-attribute, LOGIN and database CONNECT read-back verification; keep paper trading disabled")
+                    print("PASS: existing paper role retains LOGIN and its password; schema grants and database CONNECT were repaired and verified.")
+                    print("No connection URI was written or rotated. Existing Secret Manager credentials remain unchanged.")
+                    return 0
             if can_manage_roles.strip().lower() not in {"true", "t"}:
-                raise RuntimeError("Refusing role creation: current database role lacks CREATEROLE/SUPERUSER authority")
+                raise RuntimeError("Refusing role provisioning: current database role lacks CREATEROLE/SUPERUSER authority")
             grant_authority = _psql(env, "-c", ROLE_GRANT_AUTHORITY_SQL).strip().lower()
             if grant_authority not in {"true", "t"}:
                 raise RuntimeError(
-                    "Refusing role creation: current database role must own the target database "
+                    "Refusing role provisioning: current database role must own the target database "
                     "or be a superuser to grant CONNECT"
                 )
+            # An existing migration-created NOLOGIN role can carry historical
+            # schema ACLs. Remove those grants while it is still unable to connect,
+            # then restore the exact paper allowlist before enabling LOGIN.
+            if role_exists and not already_login:
+                if _psql(env, "-c", SCHEMA_EXISTS_SQL).strip().lower() in {"t", "true"}:
+                    _run_role_acl_repair(env, Path(temporary))
             repo_root = Path(__file__).resolve().parents[1]
             output_path = Path.home().resolve() / ".atlas-customer-paper" / "database-url"
             try:
@@ -345,7 +657,7 @@ def main() -> int:
             # failure cannot leave an orphan role with a lost generated password.
             output_path.write_text(connection_uri + "\n", encoding="utf-8")
             output_path.chmod(0o600)
-            role_sql = _role_setup_sql(password)
+            role_sql = _role_setup_sql(password, create_role=not role_exists)
             with tempfile.NamedTemporaryFile(
                 mode="w", encoding="utf-8", prefix="atlas-paper-role-", suffix=".sql",
                 dir=temporary, delete=False,
@@ -359,8 +671,15 @@ def main() -> int:
             finally:
                 role_file_path.unlink(missing_ok=True)
             verify_role = _psql(env, "-c", IDENTITY_SQL).split("|")
-            if len(verify_role) != 7 or verify_role[5].strip().lower() not in {"true", "t"}:
-                raise RuntimeError("Role creation may have committed but read-back verification failed; preserve the protected URL file, inspect manually, and keep the feature disabled")
+            login_verified = _role_login_verified(_psql(env, "-c", ROLE_LOGIN_SQL))
+            connect_verified = _role_connect_verified(_psql(env, "-c", DATABASE_CONNECT_SQL))
+            if (
+                len(verify_role) != 7
+                or verify_role[5].strip().lower() not in {"true", "t"}
+                or not login_verified
+                or not connect_verified
+            ):
+                raise RuntimeError("Role creation may have committed but safe-attribute or LOGIN read-back verification failed; preserve the protected URL file, inspect manually, and keep the feature disabled")
             print("PASS: least-privilege atlas_customer_paper login created and verified.")
             print("A mode-0600 connection URI file was written; the generated password was not printed.")
             print(f"Securely transfer this file into the approved secret store as CUSTOMER_PAPER_DATABASE_URL: {output_path}")
@@ -373,6 +692,8 @@ def main() -> int:
             raise RuntimeError("Refusing DDL: current role lacks CREATE on the existing database")
         if paper_role_ok.strip().lower() not in {"true", "t"}:
             raise RuntimeError("Refusing DDL: atlas_customer_paper is missing or its role attributes/memberships are unsafe")
+        if _psql(env, "-c", ROLE_LOGIN_SQL).strip().lower() not in {"t", "true"}:
+            raise RuntimeError("Refusing DDL: atlas_customer_paper must have LOGIN before operator schema application")
         print("Backup evidence reference was supplied; this script does not independently verify the referenced backup.")
         _psql(
             env,
@@ -381,25 +702,7 @@ def main() -> int:
             "-f", str(SCHEMA_FILE),
         )
         verification = _psql(env, "-c", VERIFY_SQL).split("|")
-        if len(verification) != 13:
-            raise RuntimeError("Schema DDL ran, but post-DDL verification output was incomplete; keep feature disabled")
-        (table_count, expected_table_count, forced_rls_count, policy_count, tenant_policy_count,
-         backend_policy_count, schema_usage, schema_create_denied, public_create_denied,
-         sequence_count, sequence_usage_count, real_tables_denied, paper_table_privileges_safe) = verification
-        checks = {
-            "nine_paper_tables_only": table_count == "9" and expected_table_count == "9",
-            "forced_rls_on_seven_customer_tables": forced_rls_count == "7",
-            "nine_expected_policies": policy_count == "9",
-            "tenant_policy_on_seven_customer_tables": tenant_policy_count == "7",
-            "backend_policy_on_two_capacity_tables": backend_policy_count == "2",
-            "paper_schema_usage": schema_usage.strip().lower() in {"true", "t"},
-            "paper_schema_create_denied": schema_create_denied.strip().lower() in {"true", "t"},
-            "public_schema_create_denied": public_create_denied.strip().lower() in {"true", "t"},
-            "four_identity_sequences_only": sequence_count == "4",
-            "all_identity_sequences_have_usage": sequence_usage_count == "4",
-            "real_money_table_privileges_denied": real_tables_denied.strip().lower() in {"true", "t"},
-            "paper_tables_allow_only_select_insert": paper_table_privileges_safe.strip().lower() in {"true", "t"},
-        }
+        checks = _schema_verification_checks(verification)
         for name, passed in checks.items():
             print(f"{'PASS' if passed else 'FAIL'} {name}")
         print("Next: store the separate runtime credential in the approved secret store, run the read-only application preflight, and leave CUSTOMER_PAPER_LEDGER_ENABLED=false until it reports PASS.")

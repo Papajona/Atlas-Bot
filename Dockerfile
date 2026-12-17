@@ -7,7 +7,10 @@ RUN apt-get update \
 RUN useradd --create-home --uid 10001 appuser
 WORKDIR /app
 COPY requirements.lock ./
-RUN python -m pip install --no-cache-dir --no-binary=multidict --require-hashes -r requirements.lock
+COPY scripts/ccxt_optional_json_policy.py ./scripts/ccxt_optional_json_policy.py
+RUN python -m pip install --no-cache-dir --no-deps --no-binary=multidict --require-hashes -r requirements.lock \
+    && python scripts/ccxt_optional_json_policy.py --patch-installed-metadata \
+    && python -m pip check
 # Fail the image build if the native LightGBM runtime cannot be loaded.
 RUN python -c "from lightgbm import LGBMClassifier; print('LightGBM native runtime import OK')"
 COPY app ./app

@@ -75,16 +75,22 @@ def test_customer_profile_provision_uses_only_authenticated_identity_and_never_r
 
 
 def test_paper_staging_customer_profile_provision_requires_aal2_and_confirms_email():
-    source = (ROOT / "app/paper_staging.py").read_text(encoding="utf-8")
+    source = (ROOT / "app" / "paper_staging.py").read_text(encoding="utf-8")
 
     provision = source[
-        source.index('async def paper_customer_profile_provision'):
+        source.index("async def paper_customer_profile_provision"):
         source.index('@app.get("/api/customer/me")')
     ]
     assert "customer_claims(authorization, require_aal2=True)" in provision
-    assert "_supabase_user(token)" in provision
+    assert "token = _bearer_token(authorization)" in provision
+    assert "user = await _supabase_user(token)" in provision
+    assert 'user.get("id") != auth_user_id' in provision
     assert 'user.get("email_confirmed_at")' in provision
-    assert '"/functions/v1/customer-profile-provision"' in provision
+    assert "mfa_state = await _customer_mfa_state(authorization)" in provision
+    assert 'not mfa_state.get("enabled") or mfa_state.get("aal") != "aal2"' in provision
+    assert "get_or_create_customer_paper_identity(auth_user_id=auth_user_id)" in provision
+    assert "public.customer_profiles" in provision
+    assert "/functions/v1/customer-profile-provision" not in provision
 
 
 def test_paper_dashboard_does_not_claim_market_equity_without_verified_position_marks():
