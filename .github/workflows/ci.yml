@@ -1171,7 +1171,7 @@ jobs:
           set -euo pipefail
           : > "$RUNNER_TEMP/android-security-test.lock"
           for package in pytest pluggy pygments packaging iniconfig pyyaml; do
-            python -m scripts.extract_locked_requirement \
+            python scripts/extract_locked_requirement.py \
               --lock-file requirements-dev.lock \
               --package "$package" \
               --output "$RUNNER_TEMP/$package.requirement"
